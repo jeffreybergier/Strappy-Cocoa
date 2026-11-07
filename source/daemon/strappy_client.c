@@ -1198,6 +1198,11 @@ int strappy_client_send_provider_responses_json_with_transport(
         strappy_sse_parser_finish(&sse_context.parser, &sse_error)) {
       result->response_json =
         strappy_sse_parser_take_terminal_json(&sse_context.parser);
+      if (provider == STRAPPY_PROVIDER_KIND_OPENAI_OFFICIAL &&
+          sse_context.parser.legacy_done_received) {
+        result->transport_error = strappy_string_duplicate(
+          "Official ChatGPT stream ended without response.completed.");
+      }
     } else {
       const char *message;
 
@@ -1225,7 +1230,8 @@ int strappy_client_send_provider_responses_json_with_transport(
     raw_response = uses_sse ? &sse_context.raw_response : &response_buffer;
     result->raw_response_body = (char *)malloc(raw_response->length + 1U);
     /* Diagnostic capture is best effort and must not fail the API request. */
-    if (result->raw_response_body != NULL) {
+    if ((result->raw_response_body != NULL) &&
+        ((raw_response->length == 0U) || (raw_response->data != NULL))) {
       if (raw_response->length > 0U) {
         memcpy(result->raw_response_body,
                raw_response->data,
@@ -1234,7 +1240,9 @@ int strappy_client_send_provider_responses_json_with_transport(
       result->raw_response_body[raw_response->length] = '\0';
       result->raw_response_body_length = raw_response->length;
     } else {
-      printf("Strappy debug capture skipped raw response: could not allocate "
+      free(result->raw_response_body);
+      result->raw_response_body = NULL;
+      printf("Strappy debug capture skipped raw response: unavailable buffer for "
              "%lu bytes.\n",
              (unsigned long)(raw_response->length + 1U));
     }

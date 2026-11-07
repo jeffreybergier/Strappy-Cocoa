@@ -36,6 +36,7 @@
   StrappySessionOptions *defaultOptions_;
   NSArray *accountRows_;
   NSArray *modelRows_;
+  NSDictionary *officialAccountModels_;
   BOOL editsSessionDefaults_;
   BOOL layingOut_;
   BOOL reloading_;

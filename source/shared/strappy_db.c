@@ -536,6 +536,71 @@ int strappy_db_sql_buffer_append(strappy_db_sql_buffer *buffer,
   return 1;
 }
 
+/* Owner-approved transactional upgrade, 2026-11-07. Preserve exact columns,
+ * secondary indexes/triggers and all existing identities. user_version stays 1. */
+static int strappy_db_upgrade_official_provider(sqlite3 *db, char **error_out)
+{
+  static const char *tables[] = { "provider_accounts", "models" };
+  size_t i;
+  int ok = 1, needed = 0;
+  sqlite3_stmt *stmt = NULL;
+  for (i = 0; i < 2; ++i) {
+    if (sqlite3_prepare_v2(db,"SELECT sql FROM sqlite_master WHERE type='table' AND name=?",-1,&stmt,NULL)!=SQLITE_OK) return 0;
+    sqlite3_bind_text(stmt,1,tables[i],-1,SQLITE_STATIC);
+    if (sqlite3_step(stmt)==SQLITE_ROW) {
+      const char *sql=(const char *)sqlite3_column_text(stmt,0);
+      if (sql && !strstr(sql,STRAPPY_PROVIDER_OPENAI_OFFICIAL)) needed=1;
+    }
+    sqlite3_finalize(stmt); stmt=NULL;
+  }
+  if (!needed) return 1;
+  ok=strappy_db_exec(db,"PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON; BEGIN IMMEDIATE;",
+    "Could not begin official ChatGPT upgrade",error_out);
+  for (i=0; ok && i<2; ++i) {
+    char *sql=NULL,*create=NULL,*copy=NULL,*saved=NULL;
+    const char *body,*match;
+    strappy_db_sql_buffer objects={NULL,0};
+    int rc=sqlite3_prepare_v2(db,"SELECT sql FROM sqlite_master WHERE type='table' AND name=?",-1,&stmt,NULL);
+    if (rc==SQLITE_OK) sqlite3_bind_text(stmt,1,tables[i],-1,SQLITE_STATIC);
+    if (rc==SQLITE_OK && sqlite3_step(stmt)==SQLITE_ROW) sql=strappy_db_column_string(stmt,0);
+    sqlite3_finalize(stmt); stmt=NULL;
+    if (!sql) { ok=0; break; }
+    if (strstr(sql,STRAPPY_PROVIDER_OPENAI_OFFICIAL)) { free(sql); continue; }
+    body=strchr(sql,'('); match=body ? strstr(body,"'openai_chatgpt'") : NULL;
+    if (!match || strstr(match+strlen("'openai_chatgpt'"),"'openai_chatgpt'")) { free(sql); ok=0; break; }
+    create=sqlite3_mprintf("CREATE TABLE siwc_%w %.*s'openai_chatgpt','openai_chatgpt_official'%s",
+      tables[i],(int)(match-body),body,match+strlen("'openai_chatgpt'"));
+    copy=sqlite3_mprintf("INSERT INTO siwc_%w SELECT * FROM %w; DROP TABLE %w; ALTER TABLE siwc_%w RENAME TO %w;",
+      tables[i],tables[i],tables[i],tables[i],tables[i]);
+    rc=sqlite3_prepare_v2(db,"SELECT sql FROM sqlite_master WHERE tbl_name=? AND type IN ('index','trigger') AND sql IS NOT NULL",-1,&stmt,NULL);
+    if (rc==SQLITE_OK) sqlite3_bind_text(stmt,1,tables[i],-1,SQLITE_STATIC);
+    while (rc==SQLITE_OK && (rc=sqlite3_step(stmt))==SQLITE_ROW) {
+      saved=strappy_db_column_string(stmt,0);
+      ok=saved && strappy_db_sql_buffer_append(&objects,saved) && strappy_db_sql_buffer_append(&objects,";");
+      free(saved);
+      if (!ok) break;
+      rc=SQLITE_OK;
+    }
+    sqlite3_finalize(stmt); stmt=NULL;
+    ok=ok && rc==SQLITE_DONE && create && copy &&
+      strappy_db_exec(db,create,"Could not extend provider constraint",error_out) &&
+      strappy_db_exec(db,copy,"Could not preserve provider rows",error_out) &&
+      (!objects.data || strappy_db_exec(db,objects.data,"Could not restore provider indexes",error_out));
+    sqlite3_free(create); sqlite3_free(copy); free(sql); strappy_db_sql_buffer_destroy(&objects);
+  }
+  if (ok) {
+    ok=sqlite3_prepare_v2(db,"PRAGMA foreign_key_check",-1,&stmt,NULL)==SQLITE_OK && sqlite3_step(stmt)==SQLITE_DONE;
+    sqlite3_finalize(stmt);
+  }
+  if (ok) ok=strappy_db_exec(db,"COMMIT", "Could not commit official ChatGPT upgrade",error_out);
+  if (!ok) {
+    sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL);
+    if (!error_out || !*error_out) strappy_set_error(error_out,"Official ChatGPT schema upgrade failed; existing rows were not changed.");
+  }
+  sqlite3_exec(db,"PRAGMA legacy_alter_table=OFF; PRAGMA foreign_keys=ON",NULL,NULL,NULL);
+  return ok;
+}
+
 static int strappy_db_ensure_semantic_schema(sqlite3 *db, char **error_out)
 {
   static const char schema_models_sql[] =
@@ -566,7 +631,7 @@ static int strappy_db_ensure_semantic_schema(sqlite3 *db, char **error_out)
     "provider_id TEXT NOT NULL CHECK(provider_id IN ('"
       STRAPPY_PROVIDER_OPENROUTER "','"
       STRAPPY_PROVIDER_OPENAI_CHATGPT "','"
-      STRAPPY_PROVIDER_OTHER "')) ,"
+      STRAPPY_PROVIDER_OTHER "','" STRAPPY_PROVIDER_OPENAI_OFFICIAL "')) ,"
     "display_name TEXT NOT NULL CHECK(length(display_name) > 0),"
     "lifecycle_state TEXT NOT NULL DEFAULT 'active' "
       "CHECK(lifecycle_state IN ('active','archived')) ,"
@@ -585,7 +650,7 @@ static int strappy_db_ensure_semantic_schema(sqlite3 *db, char **error_out)
     "provider_id TEXT NOT NULL CHECK(provider_id IN ('"
       STRAPPY_PROVIDER_OPENROUTER "','"
       STRAPPY_PROVIDER_OPENAI_CHATGPT "','"
-      STRAPPY_PROVIDER_OTHER "')) ,"
+      STRAPPY_PROVIDER_OTHER "','" STRAPPY_PROVIDER_OPENAI_OFFICIAL "')) ,"
     "wire_model_id TEXT NOT NULL CHECK(length(wire_model_id) > 0),"
     "canonical_slug TEXT,"
     "hugging_face_id TEXT,"
@@ -637,6 +702,12 @@ static int strappy_db_ensure_semantic_schema(sqlite3 *db, char **error_out)
     "catalog_source TEXT NOT NULL CHECK(length(catalog_source) > 0),"
     "imported_at_ms INTEGER NOT NULL,"
     "CHECK(provider_id = '" STRAPPY_PROVIDER_OPENAI_CHATGPT "')"
+    ");"
+    "CREATE TABLE IF NOT EXISTS official_account_models ("
+    "account_id TEXT NOT NULL, model_id TEXT NOT NULL, ordinal INTEGER NOT NULL,"
+    "PRIMARY KEY(account_id,model_id),"
+    "FOREIGN KEY(account_id) REFERENCES provider_accounts(id),"
+    "FOREIGN KEY(model_id) REFERENCES models(id)"
     ");"
     "CREATE TABLE IF NOT EXISTS manual_model_overrides ("
     "model_id TEXT PRIMARY KEY,"
@@ -1349,7 +1420,8 @@ int strappy_db_ensure_schema(sqlite3 *db, char **error_out)
       strappy_db_connection_schema_ready) {
     return 1;
   }
-  ok = strappy_db_ensure_semantic_schema(db, error_out);
+  ok = strappy_db_upgrade_official_provider(db, error_out) &&
+    strappy_db_ensure_semantic_schema(db, error_out);
   if (ok && (db == strappy_db_connection)) {
     strappy_db_connection_schema_ready = 1;
   }
@@ -1436,7 +1508,9 @@ int strappy_db_initialize(const char *db_path, char **error_out)
     strappy_db_release(db);
     return 0;
   }
-  ok = strappy_db_exec(db, "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;",
+  /* Table rebuilding must disable FKs before entering a transaction. */
+  ok = strappy_db_upgrade_official_provider(db, error_out);
+  if (ok) ok = strappy_db_exec(db, "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;",
     "Could not begin store initialization", error_out);
   if (ok) ok = strappy_db_ensure_schema(db, error_out);
   if (ok) ok = strappy_db_exec(db, "COMMIT", "Could not commit store initialization", error_out);

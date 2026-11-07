@@ -4,6 +4,8 @@
 #include "strappy_mutations.h"
 #include "strappy_execution.h"
 #include "strappy_openai_oauth.h"
+#include "strappy_chatgpt_signin.h"
+#include <time.h>
 #include "strappy_core.h"
 #include <pthread.h>
 #include <stdio.h>
@@ -20,7 +22,8 @@ struct strappy_auth_lane {
 struct strappy_auth_job {
     struct strappy_auth *owner;
     pthread_t thread;
-    int used, done, cancelled, credential;
+    int used, done, cancelled, credential, official;
+    char *callback;
     unsigned long long order;
     struct strappy_auth_lane *lane;
     cJSON *command;
@@ -49,7 +52,7 @@ static int strappy_auth_credential_action(const char *action)
 {
     return !strcmp(action,"credential_status") || !strcmp(action,"update_account") ||
         !strcmp(action,"archive_account") || !strcmp(action,"delete_oauth") ||
-        !strcmp(action,"refresh_oauth");
+        !strcmp(action,"refresh_oauth") || !strcmp(action,"refresh_models");
 }
 /* auth->mutex protects only in-memory state. Each account has a separate commit
  * lock; Keychain and provider calls must never run under the global mutex. */
@@ -124,6 +127,84 @@ static int strappy_auth_cancelled(void *context)
     cancelled = job->cancelled || job->owner->stopping;
     pthread_mutex_unlock(&job->owner->mutex);
     return cancelled;
+}
+static void *strappy_auth_official_work(void *context)
+{
+    struct strappy_auth_job *job=context;
+    strappy_auth *auth=job->owner;
+    strappy_chatgpt_configuration config;
+    strappy_chatgpt_credentials registration,credentials;
+    strappy_chatgpt_attempt *attempt=NULL;
+    cJSON *command=NULL,*record=NULL;
+    char *private_result=NULL,*error=NULL;
+    int ok=0,ready=0,cancelled;
+    void *pool=strappy_service_worker_enter();
+    strappy_chatgpt_default_configuration(&config);
+    strappy_chatgpt_credentials_init(&registration);
+    strappy_chatgpt_credentials_init(&credentials);
+    command=cJSON_CreateObject();
+    if (command && cJSON_AddStringToObject(command,"action","official_registration") &&
+        cJSON_AddStringToObject(command,"id",job->account) &&
+        strappy_service_account_command(auth->db,command,&private_result)) {
+        record=cJSON_Parse(private_result);
+        if (strappy_chatgpt_credentials_read(record,&registration))
+            attempt=strappy_chatgpt_begin(&config,strappy_command_text(record,"host_id"),&registration,&error);
+    }
+    strappy_secure_free_string(private_result); private_result=NULL;
+    strappy_chatgpt_json_destroy(record); record=NULL;
+    strappy_chatgpt_json_destroy(command); command=NULL;
+    pthread_mutex_lock(&auth->mutex);
+    if (attempt && !job->cancelled && !auth->stopping) {
+        job->url=strappy_string_duplicate(strappy_chatgpt_authorization_url(attempt));
+        if (job->url) job->state="awaiting_user";
+    }
+    ok=job->url!=NULL;
+    pthread_mutex_unlock(&auth->mutex);
+    while (ok && !strappy_auth_cancelled(job)) {
+        char *callback;
+        struct timespec pause={0,100000000};
+        pthread_mutex_lock(&auth->mutex);
+        callback=job->callback; job->callback=NULL;
+        pthread_mutex_unlock(&auth->mutex);
+        ready=strappy_chatgpt_poll(attempt,callback,&error);
+        strappy_secure_free_string(callback);
+        if (ready!=0) break;
+        nanosleep(&pause,NULL);
+    }
+    if (ok && ready==1 && !strappy_auth_cancelled(job))
+        ok=strappy_chatgpt_exchange(attempt,&credentials,strappy_auth_cancelled,job,&error);
+    else ok=0;
+    pthread_mutex_lock(&job->lane->mutex);
+    if (ok && !strappy_auth_cancelled(job)) {
+        command=cJSON_CreateObject(); record=strappy_chatgpt_credentials_json(&credentials);
+        ok=command && record && cJSON_AddStringToObject(command,"action","save_official") &&
+            cJSON_AddStringToObject(command,"id",job->account) && cJSON_AddItemToObject(command,"record",record);
+        if (ok) { record=NULL; ok=strappy_service_account_command(auth->db,command,&private_result); }
+        strappy_chatgpt_json_destroy(record); strappy_chatgpt_json_destroy(command);
+        strappy_secure_free_string(private_result);
+    } else ok=0;
+    pthread_mutex_unlock(&job->lane->mutex);
+    /* Model discovery is not permission to replace the user's default. A
+     * failed catalog fetch leaves the connection saved for an explicit retry. */
+    if (ok && strappy_chatgpt_has_direct_scope(credentials.scope))
+        (void)strappy_service_refresh_catalog(auth->db,job->account);
+    if (ok && auth->server) strappy_ipc_server_committed(auth->server,STRAPPY_IPC_CATALOG_CHANGED);
+    pthread_mutex_lock(&auth->mutex);
+    cancelled=job->cancelled || auth->stopping;
+    if (ok && !strappy_chatgpt_has_direct_scope(credentials.scope)) {
+        ok=0;
+        strappy_set_error(&error,"Sign-in was saved, but ChatGPT plan usage is disabled. Continue with ChatGPT again to enable it.");
+    }
+    job->state=cancelled ? "cancelled" : (ok ? "signed_in" : "failed");
+    if (ok && !cancelled) job->identity=strappy_string_duplicate(credentials.subject);
+    if (!ok && !cancelled) job->result=strappy_string_duplicate(error ? error : "ChatGPT sign-in could not be saved. Existing accounts are unchanged.");
+    strappy_secure_free_string(job->url); job->url=NULL;
+    pthread_mutex_unlock(&auth->mutex);
+    free(error); strappy_chatgpt_attempt_destroy(attempt);
+    strappy_chatgpt_credentials_destroy(&registration); strappy_chatgpt_credentials_destroy(&credentials);
+    strappy_service_worker_leave(pool);
+    pthread_mutex_lock(&auth->mutex); job->done=1; pthread_cond_broadcast(&auth->condition);
+    pthread_mutex_unlock(&auth->mutex); return NULL;
 }
 static void *strappy_auth_work(void *context)
 {
@@ -216,6 +297,7 @@ static void strappy_auth_job_clear(struct strappy_auth_job *job)
     pthread_join(job->thread,NULL);
     free(job->account); free(job->key); free(job->url); free(job->code); free(job->identity);
     free(job->result); strappy_auth_command_destroy(job->command);
+    strappy_secure_free_string(job->callback);
     memset(job,0,sizeof(*job));
 }
 unsigned int strappy_auth_command(strappy_auth *auth, const cJSON *command, char **result)
@@ -230,7 +312,8 @@ unsigned int strappy_auth_command(strappy_auth *auth, const cJSON *command, char
     *result = NULL;
     if (!auth || !*account) return status;
     if (strcmp(action,"credential_start") && strcmp(action,"auth_start") &&
-        strcmp(action,"auth_status") && strcmp(action,"auth_cancel")) return status;
+        strcmp(action,"auth_status") && strcmp(action,"auth_cancel") &&
+        strcmp(action,"auth_callback")) return status;
     if (!strcmp(action,"credential_start") &&
         !strappy_auth_credential_action(strappy_command_text(command,"credential_action"))) return status;
     if (strlen(key) != 64 || strspn(key,"0123456789abcdef") != 64) return status;
@@ -249,7 +332,7 @@ unsigned int strappy_auth_command(strappy_auth *auth, const cJSON *command, char
     if (!job && (!strcmp(action,"auth_start") || !strcmp(action,"credential_start"))) {
         int credential=!strcmp(action,"credential_start");
         strappy_provider_account_record record;
-        int valid;
+        int valid,official=0;
         for (i=0; i<STRAPPY_AUTH_JOBS; ++i)
             if (!credential && auth->jobs[i].used && !auth->jobs[i].done && !strcmp(auth->jobs[i].account,account)) {
                 status = STRAPPY_IPC_BUSY; goto done;
@@ -257,14 +340,16 @@ unsigned int strappy_auth_command(strappy_auth *auth, const cJSON *command, char
         if (!slot) { status = STRAPPY_IPC_BUSY; goto done; }
         strappy_provider_account_record_init(&record);
         valid = strappy_db_get_provider_account(auth->db,account,&record,NULL) &&
-            (credential || !strcmp(record.provider_id,STRAPPY_PROVIDER_OPENAI_CHATGPT)) &&
+            (credential || !strcmp(record.provider_id,STRAPPY_PROVIDER_OPENAI_CHATGPT) ||
+             !strcmp(record.provider_id,STRAPPY_PROVIDER_OPENAI_OFFICIAL)) &&
             !strcmp(record.lifecycle_state,STRAPPY_PROVIDER_ACCOUNT_ACTIVE);
+        if (valid) official=!strcmp(record.provider_id,STRAPPY_PROVIDER_OPENAI_OFFICIAL);
         strappy_provider_account_record_destroy(&record);
         if (!valid) goto done;
         if (slot->used) strappy_auth_job_clear(slot);
         job = slot; job->owner = auth;
         job->account = strappy_string_duplicate(account); job->key = strappy_string_duplicate(key);
-        job->credential=credential; job->order=++auth->order;
+        job->credential=credential; job->official=official; job->order=++auth->order;
         job->lane=strappy_auth_lane_get(auth,account);
         job->state = credential ? "queued" : "requesting_code";
         if (credential) {
@@ -275,7 +360,8 @@ unsigned int strappy_auth_command(strappy_auth *auth, const cJSON *command, char
             }
         }
         if (!job->account || !job->key || !job->lane || (credential && !job->command) ||
-            pthread_create(&job->thread,NULL,credential ? strappy_auth_credential_work : strappy_auth_work,job)) {
+            pthread_create(&job->thread,NULL,credential ? strappy_auth_credential_work :
+                (official ? strappy_auth_official_work : strappy_auth_work),job)) {
             strappy_auth_command_destroy(job->command);
             free(job->account); free(job->key); memset(job,0,sizeof(*job)); goto done;
         }
@@ -290,6 +376,14 @@ unsigned int strappy_auth_command(strappy_auth *auth, const cJSON *command, char
             if (*result) status=STRAPPY_IPC_OK;
         }
         goto done;
+    }
+    if (!strcmp(action,"auth_callback")) {
+        const char *callback=strappy_command_text(command,"callback");
+        if (!job->official || job->done || job->cancelled || job->credential ||
+            strcmp(job->state,"awaiting_user") || job->callback ||
+            !*callback || strlen(callback)>3500) goto done;
+        job->callback=strappy_string_duplicate(callback);
+        if (!job->callback) goto done;
     }
     if (!strcmp(action,"auth_cancel") && !job->credential) {
         job->cancelled = 1; job->state = "cancelled";
@@ -331,6 +425,7 @@ void strappy_auth_close(strappy_auth *auth)
         struct strappy_auth_job *job=&auth->jobs[i];
         free(job->account); free(job->key); free(job->url); free(job->code); free(job->identity);
         free(job->result); strappy_auth_command_destroy(job->command);
+        strappy_secure_free_string(job->callback);
     }
     while (auth->lanes) {
         struct strappy_auth_lane *lane=auth->lanes; auth->lanes=lane->next;

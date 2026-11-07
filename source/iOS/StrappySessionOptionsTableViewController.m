@@ -188,6 +188,7 @@ static NSUInteger StrappyPromptSnapSliderRoundLimit(double value)
 @property (nonatomic, strong) NSMutableDictionary *accessoryCells;
 @property (nonatomic, copy) NSArray *accounts;
 @property (nonatomic, copy) NSArray *models;
+@property (nonatomic, copy) NSDictionary *officialAccountModels;
 @property (nonatomic, copy) StrappySessionOptions *sessionOptions;
 @property (nonatomic, strong) UISwitch *webSearchSwitch;
 @property (nonatomic, strong) UISwitch *bashSwitch;
@@ -204,6 +205,7 @@ static NSUInteger StrappyPromptSnapSliderRoundLimit(double value)
 - (void)reloadOptionsFromDelegate;
 - (NSString *)selectedProviderIdentifier;
 - (NSArray *)modelsForSelectedAccount;
+- (NSArray *)modelsForAccountIdentifier:(NSString *)identifier;
 - (BOOL)supportsWebSearch;
 - (BOOL)supportsSearchProvider;
 - (void)updateRoundLimitControlValues;
@@ -356,6 +358,8 @@ static NSUInteger StrappyPromptSnapSliderRoundLimit(double value)
     (optionsDelegate != nil)
       ? [optionsDelegate currentAllowedModels]
       : [NSArray array]];
+  [self setOfficialAccountModels:[StrappySession
+    officialModelCatalogsForAccounts:[self accounts]]];
   [self setSessionOptions:(optionsDelegate != nil)
     ? [optionsDelegate sessionOptions] : nil];
 }
@@ -418,6 +422,13 @@ static NSUInteger StrappyPromptSnapSliderRoundLimit(double value)
   return StrappyMessageModelStringForRow(account, @"provider_id");
 }
 
+- (NSArray *)modelsForAccountIdentifier:(NSString *)identifier;
+{
+  NSArray *models = ([identifier length] > 0U) ?
+    [[self officialAccountModels] objectForKey:identifier] : nil;
+  return models != nil ? models : [self models];
+}
+
 - (NSArray *)modelsForSelectedAccount
 {
   NSMutableArray *filteredModels;
@@ -426,7 +437,8 @@ static NSUInteger StrappyPromptSnapSliderRoundLimit(double value)
 
   providerIdentifier = [self selectedProviderIdentifier];
   filteredModels = [NSMutableArray array];
-  for (model in [self models]) {
+  for (model in [self modelsForAccountIdentifier:
+                 [[self sessionOptions] providerAccountIdentifier]]) {
     if ([StrappyMessageModelStringForRow(model, @"provider_id")
           isEqualToString:providerIdentifier]) {
       [filteredModels addObject:model];
@@ -441,7 +453,8 @@ static NSUInteger StrappyPromptSnapSliderRoundLimit(double value)
 
   providerIdentifier = [self selectedProviderIdentifier];
   return [providerIdentifier isEqualToString:@"openrouter"] ||
-    [providerIdentifier isEqualToString:@"openai_chatgpt"];
+    [providerIdentifier isEqualToString:@"openai_chatgpt"] ||
+    [providerIdentifier isEqualToString:@"openai_chatgpt_official"];
 }
 
 - (BOOL)supportsSearchProvider
@@ -680,12 +693,14 @@ titleForHeaderInSection:(NSInteger)section
     providerIdentifier =
       StrappyMessageModelStringForRow(account, @"provider_id");
     enabled = StrappyPromptFirstUsableModelForProvider(
-      [self models], providerIdentifier) != nil;
+      [self modelsForAccountIdentifier:identifier], providerIdentifier) != nil;
     [[cell textLabel] setText:([name length] > 0U) ? name : identifier];
     if ([providerIdentifier isEqualToString:@"openrouter"]) {
       [[cell detailTextLabel] setText:@"OpenRouter"];
+    } else if ([providerIdentifier isEqualToString:@"openai_chatgpt_official"]) {
+      [[cell detailTextLabel] setText:@"ChatGPT — Official"];
     } else if ([providerIdentifier isEqualToString:@"openai_chatgpt"]) {
-      [[cell detailTextLabel] setText:@"ChatGPT"];
+      [[cell detailTextLabel] setText:@"ChatGPT — Legacy"];
     } else {
       [[cell detailTextLabel] setText:NSLocalizedString(@"Custom", nil)];
     }
@@ -931,7 +946,9 @@ titleForHeaderInSection:(NSInteger)section
     providerIdentifier =
       StrappyMessageModelStringForRow(account, @"provider_id");
     return (StrappyPromptFirstUsableModelForProvider(
-      [self models], providerIdentifier) != nil) ? indexPath : nil;
+      [self modelsForAccountIdentifier:
+        StrappyMessageModelStringForRow(account, @"id")],
+      providerIdentifier) != nil) ? indexPath : nil;
   }
   if ([indexPath section] == kStrappyPromptOptionsSectionAssistantSet) {
     NSDictionary *assistantSet;
@@ -999,7 +1016,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath
     providerIdentifier =
       StrappyMessageModelStringForRow(account, @"provider_id");
     firstModel = StrappyPromptFirstUsableModelForProvider(
-      [self models], providerIdentifier);
+      [self modelsForAccountIdentifier:accountIdentifier], providerIdentifier);
     if (([accountIdentifier length] == 0U) || (firstModel == nil)) {
       return;
     }
@@ -1009,7 +1026,8 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath
       StrappyMessageModelStringForRow(firstModel, @"id")];
     changedFields = StrappySessionOptionProviderAccount |
       StrappySessionOptionModel;
-    if ([providerIdentifier isEqualToString:@"openai_chatgpt"]) {
+    if ([providerIdentifier isEqualToString:@"openai_chatgpt"] ||
+        [providerIdentifier isEqualToString:@"openai_chatgpt_official"]) {
       [options setWebProvider:StrappyWebProviderNative];
       changedFields |= StrappySessionOptionWebProvider;
     } else if ([providerIdentifier isEqualToString:@"other"]) {

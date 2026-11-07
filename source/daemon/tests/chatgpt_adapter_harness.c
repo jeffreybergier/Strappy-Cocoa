@@ -18,6 +18,8 @@
 #include "../strappy_sse.h"
 
 #define CHATGPT_HARNESS_MAX_REQUEST_BYTES (64U * 1024U)
+static int official_fixture;
+static int legacy_done_fixture;
 
 static int chatgpt_harness_send_all(int socket_fd,
                                     const char *data,
@@ -194,11 +196,16 @@ static int chatgpt_harness_request_is_valid(const char *request,
               "Accept: application/json") != NULL) &&
     (strstr(request,
             "Authorization: Bearer access-test") != NULL) &&
-    (strstr(request, "OpenAI-Beta: responses=experimental") != NULL) &&
-    (strstr(request, "originator: strappy") != NULL) &&
-    (strstr(request, "chatgpt-account-id: account-test") != NULL) &&
-    (strstr(request, "session-id: request-test") != NULL) &&
-    (strstr(request, "x-client-request-id: request-test") != NULL) &&
+    (official_fixture ?
+      ((strstr(request,"OpenAI-Beta:")==NULL) &&
+       (strstr(request,"originator:")==NULL) &&
+       (strstr(request,"chatgpt-account-id:")==NULL) &&
+       (strstr(request,"session-id:")==NULL)) :
+      ((strstr(request,"OpenAI-Beta: responses=experimental")!=NULL) &&
+       (strstr(request,"originator: strappy")!=NULL) &&
+       (strstr(request,"chatgpt-account-id: account-test")!=NULL) &&
+       (strstr(request,"session-id: request-test")!=NULL) &&
+       (strstr(request,"x-client-request-id: request-test")!=NULL))) &&
     (strstr(request, "X-OpenRouter-") == NULL) &&
     (strstr(request, request_json) != NULL);
 }
@@ -233,7 +240,9 @@ static int chatgpt_harness_serve_response(int listener_fd, int uses_sse)
   if (client_fd < 0) {
     return 0;
   }
-  body = uses_sse ? streaming_body : json_body;
+  body = legacy_done_fixture ?
+    "data: {\"type\":\"response.done\",\"response\":{\"id\":\"resp-test\",\"status\":\"completed\",\"output\":[]}}\n\n" :
+    (uses_sse ? streaming_body : json_body);
   content_type = uses_sse ? "text/event-stream" : "application/json";
   request = chatgpt_harness_read_request(client_fd);
   ok = chatgpt_harness_request_is_valid(request, uses_sse);
@@ -549,7 +558,8 @@ static int chatgpt_harness_run_transport_fixture(int uses_sse)
     ok = (config.api_endpoint != NULL) &&
       strappy_client_send_provider_responses_json(
         &config,
-        STRAPPY_PROVIDER_KIND_OPENAI_CHATGPT,
+        official_fixture ? STRAPPY_PROVIDER_KIND_OPENAI_OFFICIAL :
+          STRAPPY_PROVIDER_KIND_OPENAI_CHATGPT,
         "access-test",
         "account-test",
         "request-test",
@@ -576,12 +586,13 @@ static int chatgpt_harness_run_transport_fixture(int uses_sse)
   ok = ok &&
     (result.http_status == 200L) &&
     (result.curl_code == 0L) &&
-    (result.transport_error == NULL) &&
+    (legacy_done_fixture ? (result.transport_error != NULL) :
+      (result.transport_error == NULL)) &&
     (result.response_event_received == (uses_sse ? 1 : 0)) &&
     (result.request_id != NULL) &&
     (strcmp(result.request_id, "req-server") == 0) &&
     (result.response_json != NULL) &&
-    ((uses_sse &&
+    (legacy_done_fixture || (uses_sse &&
       (strstr(result.response_json, "\"type\":\"message\"") != NULL) &&
       (strstr(result.response_json, "\"text\":\"hello\"") != NULL)) ||
      (!uses_sse &&
@@ -613,6 +624,10 @@ int main(void)
       !chatgpt_harness_run_transport_fixture(0)) {
     return 1;
   }
-  printf("chatgpt_adapter_harness: PASS\n");
+  official_fixture=1;
+  if (!chatgpt_harness_run_transport_fixture(1)) return 1;
+  legacy_done_fixture=1;
+  if (!chatgpt_harness_run_transport_fixture(1)) return 1;
+  printf("chatgpt_adapter_harness: PASS (legacy and official SSE headers/terminal policy)\n");
   return 0;
 }

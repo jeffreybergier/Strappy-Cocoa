@@ -3947,6 +3947,77 @@ static int strappy_db_import_bundled_models_json_for_provider(
   return ok;
 }
 
+int strappy_db_save_official_models_json(const char *path,
+  const char *account, const char *json, char **error)
+{
+  sqlite3 *db=NULL; sqlite3_stmt *stmt=NULL;
+  cJSON *root=json ? cJSON_Parse(json) : NULL;
+  const cJSON *models=cJSON_GetObjectItemCaseSensitive(root,"models"), *model;
+  int ok=0,rc,ordinal=0;
+  if (!account || !cJSON_IsArray(models) || cJSON_GetArraySize(models)>512) goto done;
+  if (!strappy_db_open(path,&db,error) || !strappy_db_ensure_schema(db,error)) goto done;
+  if (!strappy_db_exec(db,"BEGIN IMMEDIATE", "Could not begin ChatGPT catalog update",error)) goto done;
+  rc=sqlite3_prepare_v2(db,"SELECT 1 FROM provider_accounts WHERE id=? AND provider_id='openai_chatgpt_official' AND lifecycle_state='active'",-1,&stmt,NULL);
+  if (rc==SQLITE_OK) sqlite3_bind_text(stmt,1,account,-1,SQLITE_TRANSIENT);
+  ok=rc==SQLITE_OK && sqlite3_step(stmt)==SQLITE_ROW;
+  sqlite3_finalize(stmt); stmt=NULL;
+  if (!ok) goto transaction_done;
+  rc=sqlite3_prepare_v2(db,"DELETE FROM official_account_models WHERE account_id=?",-1,&stmt,NULL);
+  if (rc==SQLITE_OK) sqlite3_bind_text(stmt,1,account,-1,SQLITE_TRANSIENT);
+  ok=rc==SQLITE_OK && sqlite3_step(stmt)==SQLITE_DONE;
+  sqlite3_finalize(stmt); stmt=NULL;
+  cJSON_ArrayForEach(model,models) {
+    const cJSON *slug=cJSON_GetObjectItemCaseSensitive(model,"slug");
+    const cJSON *name=cJSON_GetObjectItemCaseSensitive(model,"display_name");
+    const cJSON *visibility=cJSON_GetObjectItemCaseSensitive(model,"visibility");
+    char *id;
+    if (!ok) break;
+    if (!cJSON_IsString(slug) || !*slug->valuestring || strlen(slug->valuestring)>128 ||
+        !cJSON_IsString(name) || !*name->valuestring || strlen(name->valuestring)>256 ||
+        !cJSON_IsString(visibility)) { ok=0; break; }
+    if (strcmp(visibility->valuestring,"list")) continue;
+    id=strappy_provider_model_identifier(STRAPPY_PROVIDER_OPENAI_OFFICIAL,slug->valuestring,error);
+    if (!id) { ok=0; break; }
+    rc=sqlite3_prepare_v2(db,"INSERT INTO models(id,provider_id,wire_model_id,name,last_seen_at_ms) VALUES(?,'openai_chatgpt_official',?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,catalog_active=1,last_seen_at_ms=excluded.last_seen_at_ms",-1,&stmt,NULL);
+    if (rc==SQLITE_OK) {
+      sqlite3_bind_text(stmt,1,id,-1,SQLITE_TRANSIENT); sqlite3_bind_text(stmt,2,slug->valuestring,-1,SQLITE_TRANSIENT);
+      sqlite3_bind_text(stmt,3,name->valuestring,-1,SQLITE_TRANSIENT); sqlite3_bind_int64(stmt,4,(sqlite3_int64)strappy_db_now_ms());
+    }
+    ok=rc==SQLITE_OK && sqlite3_step(stmt)==SQLITE_DONE;
+    sqlite3_finalize(stmt); stmt=NULL;
+    if (ok) {
+      rc=sqlite3_prepare_v2(db,"INSERT INTO official_account_models(account_id,model_id,ordinal) VALUES(?,?,?)",-1,&stmt,NULL);
+      if (rc==SQLITE_OK) {
+        sqlite3_bind_text(stmt,1,account,-1,SQLITE_TRANSIENT); sqlite3_bind_text(stmt,2,id,-1,SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt,3,ordinal++);
+      }
+      ok=rc==SQLITE_OK && sqlite3_step(stmt)==SQLITE_DONE;
+      sqlite3_finalize(stmt); stmt=NULL;
+    }
+    if (ok) {
+      rc=sqlite3_prepare_v2(db,"INSERT INTO model_capabilities(model_id,billing_kind,reasoning_enabled,local_functions_enabled,hosted_tools_enabled) VALUES(?,'chatgpt_plan',1,1,1) ON CONFLICT(model_id) DO NOTHING",-1,&stmt,NULL);
+      if (rc==SQLITE_OK) sqlite3_bind_text(stmt,1,id,-1,SQLITE_TRANSIENT);
+      ok=rc==SQLITE_OK && sqlite3_step(stmt)==SQLITE_DONE;
+      sqlite3_finalize(stmt); stmt=NULL;
+    }
+    if (ok) {
+      rc=sqlite3_prepare_v2(db,"INSERT OR IGNORE INTO model_hosted_tools(model_id,tool_id) VALUES(?,'web_search')",-1,&stmt,NULL);
+      if (rc==SQLITE_OK) sqlite3_bind_text(stmt,1,id,-1,SQLITE_TRANSIENT);
+      ok=rc==SQLITE_OK && sqlite3_step(stmt)==SQLITE_DONE;
+      sqlite3_finalize(stmt); stmt=NULL;
+    }
+    free(id);
+  }
+  if (ok) ok=strappy_db_exec(db,"UPDATE models SET catalog_active=EXISTS(SELECT 1 FROM official_account_models am JOIN provider_accounts a ON a.id=am.account_id WHERE am.model_id=models.id AND a.lifecycle_state='active') WHERE provider_id='openai_chatgpt_official'", "Could not update account model availability",error);
+transaction_done:
+  if (ok) ok=strappy_db_exec(db,"COMMIT", "Could not commit ChatGPT model catalog",error);
+  if (!ok) sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL);
+done:
+  sqlite3_finalize(stmt); if (db) strappy_db_release(db); cJSON_Delete(root);
+  if (!ok && (!error || !*error)) strappy_set_error(error,"ChatGPT model catalog is invalid; the previous catalog was preserved.");
+  return ok;
+}
+
 int strappy_db_import_bundled_models_json(const char *db_path,
                                           const char *json,
                                           char **error_out)
@@ -4532,6 +4603,28 @@ int strappy_db_list_models_for_account(
   ok = strappy_db_semantic_list_models(db_path,search_text,0,list,error_out);
   if (ok) strappy_db_filter_model_list(list,account.provider_id,
                                        allowed_only ? 1 : 0);
+  if (ok && !strcmp(account.provider_id,STRAPPY_PROVIDER_OPENAI_OFFICIAL)) {
+    sqlite3 *db=NULL; sqlite3_stmt *stmt=NULL;
+    strappy_model_record_list ordered;
+    size_t i; int rc=SQLITE_ERROR;
+    strappy_openrouter_model_record_list_init(&ordered);
+    ordered.records=calloc(list->count ? list->count : 1,sizeof(*ordered.records));
+    ok=ordered.records && strappy_db_open_reader(db_path,&db,error_out);
+    if (ok) rc=sqlite3_prepare_v2(db,"SELECT model_id FROM official_account_models WHERE account_id=? ORDER BY ordinal",-1,&stmt,NULL);
+    if (rc==SQLITE_OK) sqlite3_bind_text(stmt,1,provider_account_id,-1,SQLITE_TRANSIENT);
+    while (rc==SQLITE_OK && (rc=sqlite3_step(stmt))==SQLITE_ROW) {
+      const char *id=(const char *)sqlite3_column_text(stmt,0);
+      for (i=0; i<list->count; ++i) if (list->records[i].model_id && !strcmp(list->records[i].model_id,id)) {
+        ordered.records[ordered.count++]=list->records[i];
+        strappy_openrouter_model_record_init(&list->records[i]); break;
+      }
+      rc=SQLITE_OK;
+    }
+    ok=ok && rc==SQLITE_DONE;
+    sqlite3_finalize(stmt); if (db) strappy_db_release(db);
+    strappy_openrouter_model_record_list_destroy(list);
+    if (ok) *list=ordered; else strappy_openrouter_model_record_list_destroy(&ordered);
+  }
   strappy_provider_account_record_destroy(&account);
   if (!ok) return 0;
   return 1;
@@ -4551,7 +4644,8 @@ int strappy_db_get_account_model_id(const char *db_path,
   stmt=NULL; rc=sqlite3_prepare_v2(db,
     "SELECT m.id FROM models m JOIN provider_accounts a "
     "ON a.provider_id=m.provider_id WHERE a.id=? AND a.lifecycle_state='active' "
-    "AND m.wire_model_id=? AND m.catalog_active=1;",-1,&stmt,NULL);
+    "AND m.wire_model_id=? AND m.catalog_active=1 "
+    "AND (a.provider_id!='openai_chatgpt_official' OR EXISTS(SELECT 1 FROM official_account_models am WHERE am.account_id=a.id AND am.model_id=m.id));",-1,&stmt,NULL);
   if ((rc==SQLITE_OK)&&(sqlite3_bind_text(stmt,1,provider_account_id,-1,SQLITE_TRANSIENT)==SQLITE_OK)&&
       (sqlite3_bind_text(stmt,2,wire_model_id,-1,SQLITE_TRANSIENT)==SQLITE_OK)) rc=sqlite3_step(stmt);
   if (rc==SQLITE_ROW) *model_id_out=strappy_db_column_string(stmt,0);
@@ -4985,7 +5079,8 @@ int strappy_db_set_default_account_model(const char *db_path,
   if (!strappy_db_ensure_schema(db,error_out)) { strappy_db_release(db); return 0; }
   stmt=NULL; rc=sqlite3_prepare_v2(db,
     "SELECT 1 FROM models m JOIN provider_accounts a ON a.provider_id=m.provider_id "
-    "WHERE m.id=? AND a.id=? AND m.catalog_active=1 AND a.lifecycle_state='active';",-1,&stmt,NULL);
+    "WHERE m.id=? AND a.id=? AND m.catalog_active=1 AND a.lifecycle_state='active' "
+    "AND (a.provider_id!='openai_chatgpt_official' OR EXISTS(SELECT 1 FROM official_account_models am WHERE am.account_id=a.id AND am.model_id=m.id));",-1,&stmt,NULL);
   if ((rc==SQLITE_OK)&&(sqlite3_bind_text(stmt,1,model_id,-1,SQLITE_TRANSIENT)==SQLITE_OK)&&
       (sqlite3_bind_text(stmt,2,provider_account_id,-1,SQLITE_TRANSIENT)==SQLITE_OK)) rc=sqlite3_step(stmt);
   sqlite3_finalize(stmt);
@@ -5167,6 +5262,7 @@ int strappy_db_get_session_model_route(
       "AND a.provider_id=m.provider_id "
     "LEFT JOIN model_capabilities mc ON mc.model_id = m.id "
     "WHERE s.id = ? AND a.lifecycle_state = 'active' "
+      "AND (a.provider_id!='openai_chatgpt_official' OR EXISTS(SELECT 1 FROM official_account_models am WHERE am.account_id=a.id AND am.model_id=m.id)) "
       "AND m.catalog_active = 1 AND "
       "(m.id = " STRAPPY_DB_DEFAULT_MODEL_SQL " OR "
       "EXISTS (SELECT 1 FROM model_preferences mp "
@@ -5606,7 +5702,7 @@ void strappy_db_model_list_close(strappy_model_reader *reader)
 #define STRAPPY_MODEL_LIST_PRICE(kind) \
   "(SELECT price_decimal FROM model_prices WHERE model_id=m.id AND price_kind='" kind "')"
 #define STRAPPY_MODEL_LIST_PROVIDER \
-  "CASE m.provider_id WHEN 'openrouter' THEN 'OpenRouter' WHEN 'openai_chatgpt' THEN 'ChatGPT' ELSE ?1 END"
+  "CASE m.provider_id WHEN 'openrouter' THEN 'OpenRouter' WHEN 'openai_chatgpt' THEN 'ChatGPT — Legacy' WHEN 'openai_chatgpt_official' THEN 'ChatGPT — Official' ELSE ?1 END"
 
 int strappy_db_model_list_open(const char *path, const char *custom_provider_name,
   const char *search, const strappy_catalog_sort *sort, size_t sort_count,

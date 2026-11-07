@@ -7,6 +7,7 @@ typedef enum StrappyAuthenticationState {
   StrappyAuthenticationStateRequestingCode,
   StrappyAuthenticationStateAwaitingUser,
   StrappyAuthenticationStateSignedIn,
+  StrappyAuthenticationStatePlanDisabled,
   StrappyAuthenticationStateRefreshing,
   StrappyAuthenticationStateError,
   StrappyAuthenticationStateChecking,
@@ -23,6 +24,8 @@ typedef enum StrappyAuthenticationState {
   NSString *accountIdentifier_;
   NSString *providerAccountIdentifier_;
   NSString *errorMessage_;
+  NSString *callbackURL_;
+  BOOL official_;
   NSUInteger operationGeneration_;
   BOOL cancellationRequested_;
 }
@@ -42,6 +45,9 @@ typedef enum StrappyAuthenticationState {
 - (BOOL)isOperationInFlight;
 - (BOOL)hasStoredCredentials;
 
+- (BOOL)isOfficialChatGPT;
+- (BOOL)isProviderEnabled;
+- (BOOL)submitChatGPTCallbackURL:(NSString *)url;
 - (BOOL)startChatGPTDeviceLogin;
 - (void)cancelChatGPTDeviceLogin;
 - (BOOL)refreshChatGPTCredentialsIfNeeded;

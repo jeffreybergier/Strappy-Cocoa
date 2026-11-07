@@ -10,6 +10,7 @@ extern "C" {
 #define STRAPPY_PROVIDER_OPENROUTER "openrouter"
 #define STRAPPY_PROVIDER_OPENAI_CHATGPT "openai_chatgpt"
 #define STRAPPY_PROVIDER_OTHER "other"
+#define STRAPPY_PROVIDER_OPENAI_OFFICIAL "openai_chatgpt_official"
 
 /* Designated-account compatibility only. These opaque ids preserve the
  * current UI while generic database APIs accept any account instance.
@@ -35,13 +36,15 @@ typedef enum strappy_provider_kind {
   STRAPPY_PROVIDER_KIND_UNKNOWN = 0,
   STRAPPY_PROVIDER_KIND_OPENROUTER = 1,
   STRAPPY_PROVIDER_KIND_OPENAI_CHATGPT = 2,
-  STRAPPY_PROVIDER_KIND_OTHER = 3
+  STRAPPY_PROVIDER_KIND_OTHER = 3,
+  STRAPPY_PROVIDER_KIND_OPENAI_OFFICIAL = 4
 } strappy_provider_kind;
 
 typedef enum strappy_provider_credential_kind {
   STRAPPY_PROVIDER_CREDENTIAL_API_TOKEN = 1,
   STRAPPY_PROVIDER_CREDENTIAL_OAUTH_DEVICE = 2,
-  STRAPPY_PROVIDER_CREDENTIAL_OPTIONAL_BEARER = 3
+  STRAPPY_PROVIDER_CREDENTIAL_OPTIONAL_BEARER = 3,
+  STRAPPY_PROVIDER_CREDENTIAL_OAUTH_BROWSER = 4
 } strappy_provider_credential_kind;
 
 typedef enum strappy_provider_account_missing_field {
@@ -66,7 +69,8 @@ typedef enum strappy_provider_billing_kind {
 typedef enum strappy_provider_request_profile {
   STRAPPY_PROVIDER_REQUEST_OPENROUTER = 1,
   STRAPPY_PROVIDER_REQUEST_CHATGPT_CODEX = 2,
-  STRAPPY_PROVIDER_REQUEST_GENERIC_RESPONSES = 3
+  STRAPPY_PROVIDER_REQUEST_GENERIC_RESPONSES = 3,
+  STRAPPY_PROVIDER_REQUEST_CHATGPT_DIRECT = 4
 } strappy_provider_request_profile;
 
 typedef enum strappy_provider_response_transport {

@@ -457,7 +457,7 @@ daemon-test: $(BUILD_DIR)/strappyd $(BUILD_DIR)/ipc_worker_fixture $(BUILD_DIR)/
 	python3 ipc_harness.py $(BUILD_DIR)/strappyd $(BUILD_DIR)/ipc_worker_fixture
 
 $(BUILD_DIR)/strappyd: ../strappyd.c $(STRAPPY_STORE_SOURCES) $(STRAPPY_EXECUTION_SOURCES) $(STRAPPY_IPC_SOURCES) service_credentials.c | $(BUILD_DIR) daemon-resources
-	$(CC) $(CPPFLAGS) $(CFLAGS) -D_GNU_SOURCE -DSTRAPPY_ENABLE_LOOPBACK_HTTP_TESTS=1 $< $(STRAPPY_IPC_SOURCES) $(STRAPPY_STORE_SOURCES) $(STRAPPY_EXECUTION_SOURCES) service_credentials.c $(CJSON_DIR)/cJSON.c -lsqlite3 -pthread -lcurl $(PLATFORM_LIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -D_GNU_SOURCE -DSTRAPPY_ENABLE_LOOPBACK_HTTP_TESTS=1 $< $(STRAPPY_IPC_SOURCES) $(STRAPPY_STORE_SOURCES) $(STRAPPY_EXECUTION_SOURCES) service_credentials.c $(CJSON_DIR)/cJSON.c -lsqlite3 -pthread -lcurl -lcrypto $(PLATFORM_LIBS) -o $@
 
 test: daemon-test
 
@@ -528,12 +528,31 @@ test: app-boundary-test
 mac-service-lifecycle-test:
 	bash mac_service_lifecycle_test.sh
 
-$(BUILD_DIR)/auth_harness: auth_harness.c ../strappy_auth.c $(STRAPPY_STORE_SOURCES) | $(BUILD_DIR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -D_GNU_SOURCE $^ $(CJSON_DIR)/cJSON.c -lsqlite3 -pthread -o $@
+$(BUILD_DIR)/auth_harness: auth_harness.c ../strappy_auth.c ../strappy_chatgpt_signin.c ../../shared/XPFoundation/strappy_ipc_platform.c $(STRAPPY_STORE_SOURCES) | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -D_GNU_SOURCE $^ $(CJSON_DIR)/cJSON.c -lsqlite3 -pthread -lcurl -lcrypto -o $@
 .PHONY: auth-test
 auth-test: $(BUILD_DIR)/auth_harness
 	$(BUILD_DIR)/auth_harness
-test: auth-test
+test: auth-test official-signin-test official-catalog-test official-responses-test
+
+$(BUILD_DIR)/official_signin_harness: official_signin_harness.c ../strappy_chatgpt_signin.c ../../shared/XPFoundation/strappy_ipc_platform.c ../../shared/strappy_core.c $(CJSON_DIR)/cJSON.c | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -D_GNU_SOURCE -DSTRAPPY_ENABLE_LOOPBACK_HTTP_TESTS=1 $^ -lcurl -lcrypto -o $@
+.PHONY: official-signin-test
+official-signin-test: $(BUILD_DIR)/official_signin_harness
+	$(BUILD_DIR)/official_signin_harness
+
+OFFICIAL_RESPONSES_SOURCES = official_responses_harness.c $(filter-out responses_harness.c ../strappy_responses.c,$(RESPONSES_HARNESS_SOURCES))
+$(BUILD_DIR)/official_responses_harness: $(OFFICIAL_RESPONSES_SOURCES) ../strappy_responses.c $(FONTAWESOME_GENERATED) | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(OFFICIAL_RESPONSES_SOURCES) $(SQLITE_LIBS) $(THREAD_LIBS) $(PLATFORM_LIBS) -lcurl
+.PHONY: official-responses-test
+official-responses-test: $(BUILD_DIR)/official_responses_harness
+	$(BUILD_DIR)/official_responses_harness
+
+$(BUILD_DIR)/official_catalog_harness: official_catalog_harness.c $(STRAPPY_STORE_SOURCES) | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(STRAPPY_STORE_SOURCES) $(CJSON_DIR)/cJSON.c -lsqlite3 -pthread -o $@
+.PHONY: official-catalog-test
+official-catalog-test: $(BUILD_DIR)/official_catalog_harness | $(TEST_DIR)
+	python3 -c 'import subprocess, tempfile; from pathlib import Path; d = tempfile.TemporaryDirectory(prefix="official-catalog-", dir="$(TEST_DIR)"); subprocess.run(["$(BUILD_DIR)/official_catalog_harness", str(Path(d.name) / "fixture.sqlite")], check=True)'
 
 $(BUILD_DIR)/store_changes_harness: store_changes_harness.c $(STRAPPY_STORE_SOURCES) ../../shared/strappy_store_client.c $(ALTIVEC_ROOT)/libs/cocoa-sqlite/ai_store.c $(ALTIVEC_ROOT)/libs/cocoa-sqlite/ai_store.h | $(BUILD_DIR)
 	$(CC) $(CPPFLAGS) -USTRAPPY_DB_WRITER -DSTRAPPY_DB_UI=1 $(CFLAGS) -D_GNU_SOURCE $< $(STRAPPY_STORE_SOURCES) ../../shared/strappy_ipc.c ../../shared/XPFoundation/strappy_ipc_platform.c $(CJSON_DIR)/cJSON.c $(ALTIVEC_ROOT)/libs/cocoa-sqlite/ai_store.c -lsqlite3 -pthread -o $@

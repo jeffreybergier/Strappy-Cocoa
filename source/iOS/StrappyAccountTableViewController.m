@@ -14,14 +14,21 @@ static NSString *StrappyAccountString(NSDictionary *row, NSString *key)
   return [value isKindOfClass:[NSString class]] ? value : @"";
 }
 
+static BOOL StrappyAccountUsesChatGPT(NSString *provider)
+{
+  return [provider isEqualToString:@"openai_chatgpt"] ||
+    [provider isEqualToString:@"openai_chatgpt_official"];
+}
+
 static NSString *StrappyAccountProviderName(NSString *providerIdentifier)
 {
   if ([providerIdentifier isEqualToString:@"openrouter"]) {
     return @"OpenRouter";
   }
   if ([providerIdentifier isEqualToString:@"openai_chatgpt"]) {
-    return @"ChatGPT";
+    return @"ChatGPT — Legacy";
   }
+  if ([providerIdentifier isEqualToString:@"openai_chatgpt_official"]) return @"ChatGPT — Official";
   return NSLocalizedString(@"Custom", nil);
 }
 
@@ -166,7 +173,7 @@ static NSString *StrappyAccountProviderName(NSString *providerIdentifier)
   [[self maxOutputField] setEnabled:(maximum > 0LL)];
   [self setDirty:NO];
   [[[self navigationItem] rightBarButtonItem] setEnabled:NO];
-  if ([provider isEqualToString:@"openai_chatgpt"]) {
+  if (StrappyAccountUsesChatGPT(provider)) {
     StrappyAuthentication *authentication;
 
     authentication = [StrappyAuthentication
@@ -346,12 +353,13 @@ static NSString *StrappyAccountProviderName(NSString *providerIdentifier)
   authentication = [StrappyAuthentication
     authenticationForProviderAccountIdentifier:[self providerAccountIdentifier]];
   state = [authentication state];
-  if (![StrappyAuthentication isChatGPTProviderEnabled]) return NSLocalizedString(@"Disabled", nil);
+  if (![authentication isProviderEnabled]) return NSLocalizedString(@"Disabled", nil);
   if (state == StrappyAuthenticationStateChecking) return NSLocalizedString(@"Checking credentials…", nil);
   if (state == StrappyAuthenticationStateSigningOut) return NSLocalizedString(@"Signing out…", nil);
-  if (state == StrappyAuthenticationStateRequestingCode) return NSLocalizedString(@"Requesting a device code…", nil);
+  if (state == StrappyAuthenticationStateRequestingCode) return NSLocalizedString(@"Preparing sign-in…", nil);
   if (state == StrappyAuthenticationStateAwaitingUser) return NSLocalizedString(@"Waiting for browser approval", nil);
-  if (state == StrappyAuthenticationStateSignedIn) return NSLocalizedString(@"Signed in", nil);
+  if (state == StrappyAuthenticationStateSignedIn) return [authentication isOfficialChatGPT] ? NSLocalizedString(@"Using ChatGPT plan", nil) : NSLocalizedString(@"Signed in", nil);
+  if (state == StrappyAuthenticationStatePlanDisabled) return NSLocalizedString(@"Signed in; plan usage disabled. Continue to enable it.", nil);
   if (state == StrappyAuthenticationStateRefreshing) return NSLocalizedString(@"Refreshing credentials…", nil);
   if (state == StrappyAuthenticationStateCancelled) return NSLocalizedString(@"Sign-in cancelled", nil);
   if (state == StrappyAuthenticationStateError) return ([authentication errorMessage] != nil) ? [authentication errorMessage] : NSLocalizedString(@"Authentication failed.", nil);
@@ -363,10 +371,22 @@ static NSString *StrappyAccountProviderName(NSString *providerIdentifier)
   StrappyAuthentication *authentication;
   StrappyAuthenticationState state;
 
-  if (row == 0 || ![StrappyAuthentication isChatGPTProviderEnabled]) return;
+  if (row == 0) return;
   authentication = [StrappyAuthentication authenticationForProviderAccountIdentifier:
     [self providerAccountIdentifier]];
+  if (![authentication isProviderEnabled]) return;
   state = [authentication state];
+  if ([authentication isOfficialChatGPT] && state == StrappyAuthenticationStateAwaitingUser) {
+    if (row == 1) [[UIPasteboard generalPasteboard] setString:[authentication verificationURL]];
+    else if (row == 2) {
+      NSURL *url = [NSURL URLWithString:[authentication verificationURL]];
+      if (url) [[UIApplication sharedApplication] openURL:url];
+    } else if (row == 3) {
+      if (![authentication submitChatGPTCallbackURL:[[UIPasteboard generalPasteboard] string]])
+        [self showError:nil title:NSLocalizedString(@"Copy the complete callback URL first",nil)];
+    } else if (row == 5) [authentication cancelChatGPTDeviceLogin];
+    return;
+  }
   if (state == StrappyAuthenticationStateChecking || state == StrappyAuthenticationStateSigningOut) return;
   if (state == StrappyAuthenticationStateAwaitingUser) {
     if ((row == 1) || (row == 2)) return;
@@ -413,10 +433,10 @@ static NSString *StrappyAccountProviderName(NSString *providerIdentifier)
   provider = StrappyAccountString([self account], @"provider_id");
   if (section == 0) return 1;
   if (section == 1) {
-    if ([provider isEqualToString:@"openai_chatgpt"]) return [self chatGPTRowCount];
+    if (StrappyAccountUsesChatGPT(provider)) return [self chatGPTRowCount];
     return [provider isEqualToString:@"other"] ? 2 : 1;
   }
-  if (section == 2) return [[self maxOutputSwitch] isOn] ? 2 : 1;
+  if (section == 2) return [provider isEqualToString:@"openai_chatgpt_official"] ? 2 : ([[self maxOutputSwitch] isOn] ? 2 : 1);
   return 1;
 }
 
@@ -430,10 +450,10 @@ static NSString *StrappyAccountProviderName(NSString *providerIdentifier)
   if (section == 1) {
     if ([provider isEqualToString:@"openrouter"])
       return NSLocalizedString(@"API Key", nil);
-    return [provider isEqualToString:@"openai_chatgpt"] ?
+    return StrappyAccountUsesChatGPT(provider) ?
       NSLocalizedString(@"Authentication", nil) : NSLocalizedString(@"Connection", nil);
   }
-  if (section == 2) return NSLocalizedString(@"Limits", nil);
+  if (section == 2) return [provider isEqualToString:@"openai_chatgpt_official"] ? NSLocalizedString(@"ChatGPT plan", nil) : NSLocalizedString(@"Limits", nil);
   return nil;
 }
 
@@ -459,7 +479,7 @@ static NSString *StrappyAccountProviderName(NSString *providerIdentifier)
   (void)tableView;
   provider = StrappyAccountString([self account], @"provider_id");
   if ([indexPath section] == 0) return [self fieldCell:[self nameField]];
-  if ([indexPath section] == 1 && ![provider isEqualToString:@"openai_chatgpt"]) {
+  if ([indexPath section] == 1 && !StrappyAccountUsesChatGPT(provider)) {
     if ([provider isEqualToString:@"other"] && [indexPath row] == 0)
       return [self fieldCell:[self endpointField]];
     return [self fieldCell:[self tokenField]];
@@ -483,6 +503,12 @@ static NSString *StrappyAccountProviderName(NSString *providerIdentifier)
       [[cell textLabel] setText:NSLocalizedString(@"Please wait…",nil)];
       [cell setSelectionStyle:UITableViewCellSelectionStyleNone];
     } else if (state == StrappyAuthenticationStateAwaitingUser) {
+      if ([authentication isOfficialChatGPT]) {
+        NSArray *titles = [NSArray arrayWithObjects:@"Status", @"Copy sign-in link", @"Open Browser", @"Use copied callback URL", @"Other device: copy its final URL back here", @"Cancel", nil];
+        [[cell textLabel] setText:NSLocalizedString([titles objectAtIndex:(NSUInteger)row],nil)];
+        if (row == 4) { [[cell textLabel] setNumberOfLines:2]; [[cell textLabel] setFont:[UIFont systemFontOfSize:12]]; [cell setSelectionStyle:UITableViewCellSelectionStyleNone]; }
+        return cell;
+      }
       if (row == 1) { [[cell textLabel] setText:NSLocalizedString(@"Code", nil)]; [[cell detailTextLabel] setText:[authentication userCode]]; [cell setSelectionStyle:UITableViewCellSelectionStyleNone]; }
       else if (row == 2) {
         NSString *verificationURL;
@@ -506,11 +532,15 @@ static NSString *StrappyAccountProviderName(NSString *providerIdentifier)
       [[cell textLabel] setText:(row == 1) ? NSLocalizedString(@"Retry Refresh", nil) : NSLocalizedString(@"Sign Out", nil)];
       if (row != 1) [[cell textLabel] setTextColor:[UIColor redColor]];
     } else {
-      [[cell textLabel] setText:NSLocalizedString(@"Sign In with ChatGPT", nil)];
+      [[cell textLabel] setText:NSLocalizedString(@"Continue with ChatGPT", nil)];
     }
     return cell;
   }
   if ([indexPath section] == 2) {
+    if ([provider isEqualToString:@"openai_chatgpt_official"]) {
+      [[cell textLabel] setText:[indexPath row] == 0 ? NSLocalizedString(@"Refresh available models",nil) : NSLocalizedString(@"Manage usage",nil)];
+      return cell;
+    }
     if ([indexPath row] == 0) {
       [[cell textLabel] setText:NSLocalizedString(@"Limit Output Tokens", nil)];
       [cell setAccessoryView:[self maxOutputSwitch]];
@@ -534,8 +564,13 @@ static NSString *StrappyAccountProviderName(NSString *providerIdentifier)
 
   [tableView deselectRowAtIndexPath:indexPath animated:YES];
   provider = StrappyAccountString([self account], @"provider_id");
-  if (([indexPath section] == 1) && [provider isEqualToString:@"openai_chatgpt"])
+  if (([indexPath section] == 1) && StrappyAccountUsesChatGPT(provider))
     [self performChatGPTActionAtRow:[indexPath row]];
+  else if ([indexPath section] == 2 && [provider isEqualToString:@"openai_chatgpt_official"]) {
+    if ([indexPath row] == 0)
+      [[StrappyAsync credentialTarget:[StrappySession class] account:[self providerAccountIdentifier] title:NSLocalizedString(@"Refresh models",nil) receiver:self completion:NULL context:nil] refreshModelsForProviderAccountIdentifier:[self providerAccountIdentifier] error:NULL];
+    else [[UIApplication sharedApplication] openURL:[NSURL URLWithString:@"https://chatgpt.com/settings/usage"]];
+  }
   else if ([indexPath section] == 3) [self deleteAction];
 }
 
@@ -631,8 +666,8 @@ static NSString *StrappyAccountProviderName(NSString *providerIdentifier)
   [[cell textLabel] setText:StrappyAccountString(provider, @"name")];
   if ([StrappyAccountString(provider, @"id") isEqualToString:@"openrouter"])
     [[cell detailTextLabel] setText:NSLocalizedString(@"API token", nil)];
-  else if ([StrappyAccountString(provider, @"id") isEqualToString:@"openai_chatgpt"])
-    [[cell detailTextLabel] setText:NSLocalizedString(@"Sign in with ChatGPT", nil)];
+  else if (StrappyAccountUsesChatGPT(StrappyAccountString(provider, @"id")))
+    [[cell detailTextLabel] setText:NSLocalizedString(@"Continue with ChatGPT", nil)];
   else [[cell detailTextLabel] setText:NSLocalizedString(@"Endpoint and optional bearer token", nil)];
   [cell setAccessoryType:UITableViewCellAccessoryDisclosureIndicator];
   [[cell textLabel] setEnabled:[[provider objectForKey:@"available"] boolValue]];

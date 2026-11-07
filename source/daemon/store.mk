@@ -14,6 +14,6 @@ STRAPPY_EXECUTION_SOURCES = $(STRAPPY_SOURCE_ROOT)/daemon/strappy_auth.c $(STRAP
  $(STRAPPY_SOURCE_ROOT)/daemon/strappy_responses.c $(STRAPPY_SOURCE_ROOT)/shared/strappy_session.c $(STRAPPY_SOURCE_ROOT)/daemon/strappy_session_execution.c $(STRAPPY_SOURCE_ROOT)/shared/strappy_tool_metadata.c $(STRAPPY_SOURCE_ROOT)/daemon/strappy_tools.c \
  $(STRAPPY_SOURCE_ROOT)/daemon/strappy_skills.c $(STRAPPY_SOURCE_ROOT)/shared/strappy_study.c $(STRAPPY_SOURCE_ROOT)/daemon/strappy_study_execution.c $(STRAPPY_SOURCE_ROOT)/daemon/strappy_bash.c \
  $(STRAPPY_SOURCE_ROOT)/daemon/strappy_file_read.c $(STRAPPY_SOURCE_ROOT)/daemon/strappy_file_mutation.c $(STRAPPY_SOURCE_ROOT)/daemon/strappy_file_write.c \
- $(STRAPPY_SOURCE_ROOT)/daemon/strappy_file_edit.c $(STRAPPY_SOURCE_ROOT)/shared/strappy_webview.c $(STRAPPY_SOURCE_ROOT)/daemon/strappy_openai_oauth.c
+ $(STRAPPY_SOURCE_ROOT)/daemon/strappy_file_edit.c $(STRAPPY_SOURCE_ROOT)/shared/strappy_webview.c $(STRAPPY_SOURCE_ROOT)/daemon/strappy_openai_oauth.c $(STRAPPY_SOURCE_ROOT)/daemon/strappy_chatgpt_signin.c
 STRAPPY_CREDENTIAL_SOURCES = $(STRAPPY_SOURCE_ROOT)/daemon/StrappySession.m $(STRAPPY_SOURCE_ROOT)/daemon/StrappyKeychain.m \
  $(STRAPPY_SOURCE_ROOT)/daemon/XPKeychain.m $(STRAPPY_SOURCE_ROOT)/shared/XPFoundation.m $(STRAPPY_SOURCE_ROOT)/shared/XPFoundationCalendar.m

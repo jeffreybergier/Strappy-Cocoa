@@ -77,6 +77,14 @@ providerAccountIdentifier:(NSString *)providerAccountIdentifier;
           (NSString **)endpoint;
 - (BOOL)migrateLegacyChatGPTCredentialToProviderAccountIdentifier:
   (NSString *)providerAccountIdentifier;
+/* Official SIWC records are separate from legacy Codex credentials. These
+ * synchronous methods are daemon-only; callers hold the per-account lock.
+ * A signed-out record retains its registration, never its tokens. */
+- (NSDictionary *)officialChatGPTRegistrationForAccount:(NSString *)identifier;
+- (BOOL)saveOfficialChatGPTRegistration:(NSDictionary *)record
+                            forAccount:(NSString *)identifier;
+- (NSString *)officialChatGPTHostIdentifier;
+- (BOOL)saveOfficialChatGPTHostIdentifier:(NSString *)identifier;
 - (void)reload;
 
 @end

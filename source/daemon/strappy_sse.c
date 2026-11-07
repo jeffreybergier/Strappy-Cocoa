@@ -278,6 +278,11 @@ static int strappy_sse_store_terminal(strappy_sse_parser *parser,
                         "ChatGPT terminal SSE event has no response object.");
       return 0;
     }
+    if (cJSON_GetObjectItemCaseSensitive(response,"status") == NULL) {
+      cJSON_AddStringToObject(response,"status",
+        strcmp(type,"response.failed")==0 ? "failed" :
+        strcmp(type,"response.incomplete")==0 ? "incomplete" : "completed");
+    }
     response_output = cJSON_GetObjectItemCaseSensitive(response, "output");
     if (!strappy_sse_normalize_output(response_output, error_out)) {
       return 0;
@@ -312,6 +317,7 @@ static int strappy_sse_store_terminal(strappy_sse_parser *parser,
   free(parser->terminal_json);
   parser->terminal_json = json;
   parser->terminal_received = 1;
+  parser->legacy_done_received = strcmp(type,"response.done")==0;
   return 1;
 }
 

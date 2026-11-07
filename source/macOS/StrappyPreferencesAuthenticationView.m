@@ -26,14 +26,21 @@ static NSDictionary *StrappyAccountsAddRow(void)
   return row;
 }
 
+static BOOL StrappyAccountsUsesChatGPT(NSString *provider)
+{
+  return [provider isEqualToString:@"openai_chatgpt"] ||
+    [provider isEqualToString:@"openai_chatgpt_official"];
+}
+
 static NSString *StrappyAccountsProviderDisplayName(NSString *provider)
 {
   if ([provider isEqualToString:@"openrouter"]) {
     return @"OpenRouter";
   }
   if ([provider isEqualToString:@"openai_chatgpt"]) {
-    return @"ChatGPT";
+    return @"ChatGPT — Legacy";
   }
+  if ([provider isEqualToString:@"openai_chatgpt_official"]) return @"ChatGPT — Official";
   return NSLocalizedString(@"Custom", nil);
 }
 
@@ -42,15 +49,15 @@ static NSString *StrappyAccountsProviderSubtitle(NSString *provider)
   if ([provider isEqualToString:@"openrouter"]) {
     return NSLocalizedString(@"API token", nil);
   }
-  if ([provider isEqualToString:@"openai_chatgpt"]) {
-    return NSLocalizedString(@"Sign in with ChatGPT", nil);
+  if (StrappyAccountsUsesChatGPT(provider)) {
+    return NSLocalizedString(@"Continue with ChatGPT", nil);
   }
   return NSLocalizedString(@"Endpoint and optional bearer token", nil);
 }
 
 static AIFontAwesomeIcon StrappyAccountsProviderIcon(NSString *provider)
 {
-  if ([provider isEqualToString:@"openai_chatgpt"]) {
+  if (StrappyAccountsUsesChatGPT(provider)) {
     return AIFARobot;
   }
   if ([provider isEqualToString:@"other"]) {
@@ -315,6 +322,9 @@ static NSButton *StrappyAccountsButton(NSRect frame,
 - (void)performChatGPTAction:(id)sender;
 - (void)copyChatGPTCode:(id)sender;
 - (void)openChatGPTVerificationURL:(id)sender;
+- (void)copyOfficialLoginLink:(id)sender;
+- (void)refreshOfficialModels:(id)sender;
+- (void)manageChatGPTUsage:(id)sender;
 @end
 
 @implementation StrappyPreferencesAuthenticationView
@@ -959,7 +969,7 @@ static NSButton *StrappyAccountsButton(NSRect frame,
     [rightPaneView_ addSubview:chatGPTStatusLabel_];
     top -= 38.0;
     chatGPTActionButton_ = StrappyAccountsButton(
-      NSMakeRect(kStrappyAccountsInset, top, 86.0,
+      NSMakeRect(kStrappyAccountsInset, top, 180.0,
                  kStrappyAccountsControlHeight),
       NSLocalizedString(@"Sign In", nil), self,
       @selector(performChatGPTAction:));
@@ -1002,6 +1012,16 @@ static NSButton *StrappyAccountsButton(NSRect frame,
       NSViewMinYMargin];
     [rightPaneView_ addSubview:chatGPTCodeField_];
     [rightPaneView_ addSubview:chatGPTCopyButton_];
+    if ([provider isEqualToString:@"openai_chatgpt_official"]) {
+      [chatGPTCodeField_ setEditable:YES];
+      [[chatGPTCodeField_ cell] setPlaceholderString:NSLocalizedString(@"Paste the final callback URL from the browser",nil)];
+      [chatGPTCopyButton_ setTitle:NSLocalizedString(@"Submit",nil)];
+      top -= 32.0;
+      NSButton *copy = StrappyAccountsButton(NSMakeRect(kStrappyAccountsInset,top,100.0,kStrappyAccountsControlHeight),NSLocalizedString(@"Copy Link",nil),self,@selector(copyOfficialLoginLink:));
+      NSButton *models = StrappyAccountsButton(NSMakeRect(kStrappyAccountsInset+104.0,top,110.0,kStrappyAccountsControlHeight),NSLocalizedString(@"Refresh Models",nil),self,@selector(refreshOfficialModels:));
+      NSButton *usage = StrappyAccountsButton(NSMakeRect(kStrappyAccountsInset+218.0,top,110.0,kStrappyAccountsControlHeight),NSLocalizedString(@"Manage Usage",nil),self,@selector(manageChatGPTUsage:));
+      [rightPaneView_ addSubview:copy]; [rightPaneView_ addSubview:models]; [rightPaneView_ addSubview:usage];
+    }
     [[self selectedChatGPTAuthentication] refreshChatGPTCredentialsIfNeeded];
     [self reloadChatGPTState];
   }
@@ -1244,8 +1264,7 @@ static NSButton *StrappyAccountsButton(NSRect frame,
   NSDictionary *account;
 
   account = [self selectedAccount];
-  if (![[account objectForKey:@"provider_id"]
-        isEqualToString:@"openai_chatgpt"]) {
+  if (!StrappyAccountsUsesChatGPT([account objectForKey:@"provider_id"])) {
     return nil;
   }
   return [StrappyAuthentication
@@ -1285,20 +1304,24 @@ static NSButton *StrappyAccountsButton(NSRect frame,
     (state == StrappyAuthenticationStateAwaitingUser);
   inFlight = [authentication isOperationInFlight];
   hasCredentials = [authentication hasStoredCredentials];
-  providerEnabled = [StrappyAuthentication isChatGPTProviderEnabled];
+  providerEnabled = [authentication isProviderEnabled];
   if (!providerEnabled) {
     message = NSLocalizedString(
       @"Disabled by the experimental provider kill switch", nil);
   } else switch (state) {
     case StrappyAuthenticationStateRequestingCode:
-      message = NSLocalizedString(@"Requesting a device code…", nil);
+      message = NSLocalizedString(@"Preparing browser sign-in…", nil);
       break;
     case StrappyAuthenticationStateAwaitingUser:
-      message = NSLocalizedString(
+      message = [authentication isOfficialChatGPT] ? NSLocalizedString(
+        @"Open the link here or on another device. If needed, paste its final callback URL below.",nil) : NSLocalizedString(
         @"Open the verification page and enter this code.", nil);
       break;
     case StrappyAuthenticationStateSignedIn:
-      message = NSLocalizedString(@"Signed in to ChatGPT.", nil);
+      message = [authentication isOfficialChatGPT] ? NSLocalizedString(@"Using ChatGPT plan. Eligible requests use your plan allowance or permitted credits.",nil) : NSLocalizedString(@"Signed in to ChatGPT (legacy).", nil);
+      break;
+    case StrappyAuthenticationStatePlanDisabled:
+      message = NSLocalizedString(@"Signed in; ChatGPT plan usage is disabled. Continue with ChatGPT to enable it.", nil);
       break;
     case StrappyAuthenticationStateChecking:
       message = NSLocalizedString(@"Checking credentials…", nil);
@@ -1326,7 +1349,8 @@ static NSButton *StrappyAccountsButton(NSRect frame,
   [chatGPTStatusLabel_ setStringValue:(message != nil) ? message : @""];
   [chatGPTURLField_ setStringValue:
     (verificationURL != nil) ? verificationURL : @""];
-  [chatGPTCodeField_ setStringValue:(code != nil) ? code : @""];
+  if (![authentication isOfficialChatGPT] || !signingIn)
+    [chatGPTCodeField_ setStringValue:(code != nil) ? code : @""];
   [chatGPTURLField_ setEnabled:signingIn];
   [chatGPTCodeField_ setEnabled:signingIn];
   if (signingIn) {
@@ -1334,12 +1358,12 @@ static NSButton *StrappyAccountsButton(NSRect frame,
   } else if (hasCredentials) {
     [chatGPTActionButton_ setTitle:NSLocalizedString(@"Sign Out", nil)];
   } else {
-    [chatGPTActionButton_ setTitle:NSLocalizedString(@"Sign In", nil)];
+    [chatGPTActionButton_ setTitle:NSLocalizedString(@"Continue with ChatGPT", nil)];
   }
   [chatGPTActionButton_ setEnabled:providerEnabled &&
     (signingIn || !inFlight)];
   [chatGPTCopyButton_ setEnabled:providerEnabled && signingIn &&
-    ([code length] > 0U)];
+    ([authentication isOfficialChatGPT] || [code length] > 0U)];
   [chatGPTOpenButton_ setEnabled:providerEnabled && signingIn &&
     ([verificationURL length] > 0U)];
 }
@@ -1370,6 +1394,11 @@ static NSButton *StrappyAccountsButton(NSRect frame,
   NSPasteboard *pasteboard;
 
   (void)sender;
+  if ([[self selectedChatGPTAuthentication] isOfficialChatGPT]) {
+    if (![[self selectedChatGPTAuthentication] submitChatGPTCallbackURL:[chatGPTCodeField_ stringValue]]) NSBeep();
+    [chatGPTCodeField_ setStringValue:@""];
+    return;
+  }
   code = [[self selectedChatGPTAuthentication] userCode];
   if ([code length] == 0U) {
     NSBeep();
@@ -1379,6 +1408,28 @@ static NSButton *StrappyAccountsButton(NSRect frame,
   [pasteboard declareTypes:[NSArray arrayWithObject:
     XPPasteboardStringType] owner:nil];
   [pasteboard setString:code forType:XPPasteboardStringType];
+}
+
+- (void)copyOfficialLoginLink:(id)sender;
+{
+  (void)sender;
+  NSString *url=[[self selectedChatGPTAuthentication] verificationURL];
+  if (![url length]) { NSBeep(); return; }
+  NSPasteboard *pasteboard=[NSPasteboard generalPasteboard];
+  [pasteboard declareTypes:[NSArray arrayWithObject:XPPasteboardStringType] owner:nil];
+  [pasteboard setString:url forType:XPPasteboardStringType];
+}
+- (void)refreshOfficialModels:(id)sender;
+{
+  (void)sender;
+  [[StrappyAsync credentialTarget:[StrappySession class] account:selectedAccountIdentifier_
+    title:NSLocalizedString(@"Refresh models",nil) receiver:self completion:NULL context:nil]
+    refreshModelsForProviderAccountIdentifier:selectedAccountIdentifier_ error:NULL];
+}
+- (void)manageChatGPTUsage:(id)sender;
+{
+  (void)sender;
+  [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"https://chatgpt.com/settings/usage"]];
 }
 
 - (void)openChatGPTVerificationURL:(id)sender

@@ -947,6 +947,9 @@ static CGFloat StrappyDefaultsMinimumDocumentHeight(void)
       accountRows_ = [accounts copy];
       [modelRows_ release];
       modelRows_ = [models copy];
+      [officialAccountModels_ release];
+      officialAccountModels_ = [[StrappySession
+        officialModelCatalogsForAccounts:accounts] copy];
       catalogsDirty_ = NO;
     }
   }
@@ -1054,7 +1057,9 @@ static CGFloat StrappyDefaultsMinimumDocumentHeight(void)
     item = [accountPopUpButton_ lastItem];
     [item setRepresentedObject:identifier];
     usable = StrappyInspectorFirstUsableModelForProvider(
-      models, StrappyInspectorStringForRow(account, @"provider_id")) != nil;
+      [officialAccountModels_ objectForKey:identifier] != nil ?
+        [officialAccountModels_ objectForKey:identifier] : models,
+      StrappyInspectorStringForRow(account, @"provider_id")) != nil;
     [item setEnabled:usable];
     if (usable) {
       validCount++;
@@ -1103,6 +1108,9 @@ static CGFloat StrappyDefaultsMinimumDocumentHeight(void)
     StrappyInspectorAccountForIdentifier(
       accounts,
       selectedAccountIdentifier), @"provider_id");
+  if ([selectedAccountIdentifier length] > 0U &&
+      [officialAccountModels_ objectForKey:selectedAccountIdentifier] != nil)
+    models = [officialAccountModels_ objectForKey:selectedAccountIdentifier];
   for (index = 0U; index < [models count]; index++) {
     NSDictionary *row;
     NSString *identifier;
@@ -1273,7 +1281,8 @@ static CGFloat StrappyDefaultsMinimumDocumentHeight(void)
     YES);
   providerIdentifier = [self selectedProviderIdentifier];
   supportsWebSearch = [providerIdentifier isEqualToString:@"openrouter"] ||
-    [providerIdentifier isEqualToString:@"openai_chatgpt"];
+    [providerIdentifier isEqualToString:@"openai_chatgpt"] ||
+    [providerIdentifier isEqualToString:@"openai_chatgpt_official"];
   supportsSearchProvider =
     [providerIdentifier isEqualToString:@"openrouter"];
   [webSearchButton_ setHidden:!supportsWebSearch];
@@ -1432,8 +1441,11 @@ static CGFloat StrappyDefaultsMinimumDocumentHeight(void)
   account = StrappyInspectorAccountForIdentifier(accountRows_,
                                                   accountIdentifier);
   providerIdentifier = StrappyInspectorStringForRow(account, @"provider_id");
-  model = StrappyInspectorFirstUsableModelForProvider(modelRows_,
-                                                       providerIdentifier);
+  model = StrappyInspectorFirstUsableModelForProvider(
+    [accountIdentifier length] > 0U &&
+    [officialAccountModels_ objectForKey:accountIdentifier] != nil ?
+      [officialAccountModels_ objectForKey:accountIdentifier] : modelRows_,
+    providerIdentifier);
   if ((account == nil) || (model == nil)) {
     NSBeep();
     [self reloadOptions];
@@ -1445,7 +1457,8 @@ static CGFloat StrappyDefaultsMinimumDocumentHeight(void)
   [options setModelIdentifier:StrappyInspectorStringForRow(model, @"id")];
   changedFields = StrappySessionOptionProviderAccount |
     StrappySessionOptionModel;
-  if ([providerIdentifier isEqualToString:@"openai_chatgpt"]) {
+  if ([providerIdentifier isEqualToString:@"openai_chatgpt"] ||
+      [providerIdentifier isEqualToString:@"openai_chatgpt_official"]) {
     [options setWebProvider:StrappyWebProviderNative];
     changedFields |= StrappySessionOptionWebProvider;
   } else if ([providerIdentifier isEqualToString:@"other"]) {
@@ -1651,6 +1664,7 @@ static CGFloat StrappyDefaultsMinimumDocumentHeight(void)
   [defaultOptions_ release];
   [accountRows_ release];
   [modelRows_ release];
+  [officialAccountModels_ release];
   [scrollView_ release];
   [documentView_ release];
   [titleLabel_ release];

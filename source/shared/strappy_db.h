@@ -868,6 +868,10 @@ int strappy_db_exclude_prompt_group_from_context(
 int strappy_db_save_openrouter_models_json(const char *db_path,
                                            const char *json,
                                            char **error_out);
+/* Official model catalog is account-specific. Import atomically preserves
+ * history/model IDs and replaces only this account's availability/order. */
+int strappy_db_save_official_models_json(const char *db_path,
+  const char *account_id, const char *json, char **error_out);
 int strappy_db_save_account_models_json(const char *db_path,
                                         const char *provider_account_id,
                                         const char *json,

@@ -14,6 +14,8 @@ static NSString * const kStrappyChatGPTKeychainService =
 static NSString * const kStrappyChatGPTKeychainAccount = @"oauth.v1";
 static NSString * const kStrappyOpenRouterKeychainService =
   @"com.altivecintelligence.Strappy.openrouter";
+static NSString * const kStrappyOfficialKeychainService =
+  @"com.altivecintelligence.Strappy.openai-chatgpt-official";
 static NSString * const kStrappyOtherKeychainService =
   @"com.altivecintelligence.Strappy.other";
 static NSString * const kStrappyAPIEndpointEnvironmentName = @"APIENDPOINT";
@@ -41,6 +43,9 @@ static NSString *StrappyKeychainServiceForProvider(NSString *provider)
   }
   if ([provider isEqualToString:@"openai_chatgpt"]) {
     return kStrappyChatGPTKeychainService;
+  }
+  if ([provider isEqualToString:@"openai_chatgpt_official"]) {
+    return kStrappyOfficialKeychainService;
   }
   if ([provider isEqualToString:@"other"]) {
     return kStrappyOtherKeychainService;
@@ -318,7 +323,8 @@ providerAccountIdentifier:(NSString *)providerAccountIdentifier
   normalizedToken = StrappyKeychainNormalizedBearerToken(bearerToken);
   if ((service == nil) || ([providerAccountIdentifier length] == 0U) ||
       ([normalizedToken length] == 0U) ||
-      [providerIdentifier isEqualToString:@"openai_chatgpt"]) {
+      [providerIdentifier isEqualToString:@"openai_chatgpt"] ||
+      [providerIdentifier isEqualToString:@"openai_chatgpt_official"]) {
     return NO;
   }
   credential = StrappyKeychainMutableCredential(
@@ -351,6 +357,7 @@ providerAccountIdentifier:(NSString *)providerAccountIdentifier
   service = StrappyKeychainServiceForProvider(providerIdentifier);
   if ((service == nil) || ([providerAccountIdentifier length] == 0U) ||
       [providerIdentifier isEqualToString:@"openai_chatgpt"] ||
+      [providerIdentifier isEqualToString:@"openai_chatgpt_official"] ||
       ![XPKeychain deleteGenericPasswordForService:service
                                            account:providerAccountIdentifier]) {
     return NO;
@@ -386,6 +393,8 @@ providerAccountIdentifier:(NSString *)providerAccountIdentifier
     if ([providerIdentifier isEqualToString:@"openai_chatgpt"]) {
       valid = [self hasChatGPTCredentialsForProviderAccountIdentifier:
         identifier];
+    } else if ([providerIdentifier isEqualToString:@"openai_chatgpt_official"]) {
+      valid = [self officialChatGPTRegistrationForAccount:identifier] != nil;
     } else {
       valid = [self hasBearerTokenForProviderIdentifier:providerIdentifier
                                providerAccountIdentifier:identifier];
@@ -710,6 +719,49 @@ providerAccountIdentifier:(NSString *)providerAccountIdentifier
   return [XPKeychain
     deleteGenericPasswordForService:kStrappyChatGPTKeychainService
                              account:kStrappyChatGPTKeychainAccount];
+}
+
+- (NSDictionary *)officialChatGPTRegistrationForAccount:(NSString *)identifier;
+{
+  NSData *data = nil;
+  if (![identifier length] || ![XPKeychain
+      findGenericPasswordDataForService:kStrappyOfficialKeychainService
+      account:identifier outData:&data]) return nil;
+  NSDictionary *record = StrappyKeychainPropertyListFromData(data);
+  return [[record objectForKey:@"credential_kind"] isEqual:@"chatgpt_direct_v1"] ?
+    record : nil;
+}
+
+- (BOOL)saveOfficialChatGPTRegistration:(NSDictionary *)record
+                            forAccount:(NSString *)identifier;
+{
+  if (![identifier length] || ![record isKindOfClass:[NSDictionary class]]) return NO;
+  NSMutableDictionary *value = StrappyKeychainMutableCredential(
+    kStrappyOfficialKeychainService, identifier);
+  if (!value) return NO;
+  [value addEntriesFromDictionary:record];
+  [value setObject:@"chatgpt_direct_v1" forKey:@"credential_kind"];
+  NSData *data = StrappyKeychainPropertyListData(value);
+  BOOL ok = data && [XPKeychain setGenericPasswordData:data
+    service:kStrappyOfficialKeychainService account:identifier];
+  if (ok) [[NSNotificationCenter defaultCenter]
+    postNotificationName:StrappyKeychainDidChangeNotification object:self];
+  return ok;
+}
+
+- (NSString *)officialChatGPTHostIdentifier;
+{
+  NSData *data = nil;
+  if (![XPKeychain findGenericPasswordDataForService:kStrappyOfficialKeychainService
+      account:@"host.v1" outData:&data]) return nil;
+  return [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
+}
+
+- (BOOL)saveOfficialChatGPTHostIdentifier:(NSString *)identifier;
+{
+  NSData *data = [identifier dataUsingEncoding:NSUTF8StringEncoding];
+  return data && [XPKeychain setGenericPasswordData:data
+    service:kStrappyOfficialKeychainService account:@"host.v1"];
 }
 
 - (void)reload

@@ -300,6 +300,21 @@ static const strappy_provider_operations strappy_chatgpt_operations = {
   strappy_provider_chatgpt_plan_limit
 };
 
+static int strappy_provider_official_plan_limit(long status,
+  const char *code, const char *message)
+{
+  (void)status; (void)message;
+  return code && (!strcmp(code,"subscription_sharing_usage_limit_exceeded") ||
+    !strcmp(code,"subscription_sharing_workplace_individual_usage_limit_exceeded"));
+}
+
+static const strappy_provider_operations strappy_official_operations = {
+  strappy_provider_always_available,
+  strappy_provider_validate_fixed_endpoint,
+  strappy_provider_chatgpt_hosted_tool,
+  strappy_provider_official_plan_limit
+};
+
 static const strappy_provider_operations strappy_other_operations = {
   strappy_provider_always_available,
   strappy_provider_validate_configurable_endpoint,
@@ -326,7 +341,7 @@ static const strappy_provider_definition strappy_provider_registry[] = {
   {
     STRAPPY_PROVIDER_KIND_OPENAI_CHATGPT,
     STRAPPY_PROVIDER_OPENAI_CHATGPT,
-    "ChatGPT",
+    "ChatGPT — Legacy",
     STRAPPY_PROVIDER_CREDENTIAL_OAUTH_DEVICE,
     STRAPPY_PROVIDER_OPENAI_CHATGPT_RESPONSES_ENDPOINT,
     0,
@@ -337,6 +352,21 @@ static const strappy_provider_definition strappy_provider_registry[] = {
     STRAPPY_PROVIDER_BILLING_CHATGPT_PLAN,
     1,
     &strappy_chatgpt_operations
+  },
+  {
+    STRAPPY_PROVIDER_KIND_OPENAI_OFFICIAL,
+    STRAPPY_PROVIDER_OPENAI_OFFICIAL,
+    "ChatGPT — Official",
+    STRAPPY_PROVIDER_CREDENTIAL_OAUTH_BROWSER,
+    "https://api.openai.com/v1/responses",
+    0,
+    0,
+    STRAPPY_PROVIDER_CATALOG_REMOTE_ACCOUNT,
+    STRAPPY_PROVIDER_REQUEST_CHATGPT_DIRECT,
+    STRAPPY_PROVIDER_TRANSPORT_SSE,
+    STRAPPY_PROVIDER_BILLING_CHATGPT_PLAN,
+    1,
+    &strappy_official_operations
   },
   {
     STRAPPY_PROVIDER_KIND_OTHER,

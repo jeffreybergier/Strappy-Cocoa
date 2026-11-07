@@ -5,6 +5,7 @@
 #include "../shared/strappy_core.h"
 #include "../shared/strappy_provider.h"
 #include "strappy_openai_oauth.h"
+#include "strappy_chatgpt_signin.h"
 #include "strappy_responses.h"
 #include "strappy_execution.h"
 #include <string.h>
@@ -14,6 +15,99 @@ static int StrappyServiceCancelRefresh(void *context)
 {
     (void)context;
     return strappy_service_should_cancel();
+}
+static cJSON *StrappyOfficialRecordJSON(NSDictionary *record)
+{
+  static const char *keys[] = { "client_id", "subject", "email", "id_token",
+    "access_token", "refresh_token", "scope", "expires_at_ms",
+    "earliest_refresh_at_ms", NULL };
+  cJSON *value = cJSON_CreateObject();
+  size_t i;
+  for (i=0; value && keys[i]; ++i) {
+    id field = [record objectForKey:[NSString stringWithUTF8String:keys[i]]];
+    const char *text = [field isKindOfClass:[NSString class]] ? [field UTF8String] :
+      (!strcmp(keys[i],"expires_at_ms") ? "0" : "");
+    if (!cJSON_AddStringToObject(value,keys[i],text)) {
+      strappy_chatgpt_json_destroy(value); return NULL;
+    }
+  }
+  return value;
+}
+static int StrappyLoadOfficial(StrappyKeychain *keychain, NSString *account,
+  strappy_chatgpt_credentials *credentials)
+{
+  cJSON *value = StrappyOfficialRecordJSON(
+    [keychain officialChatGPTRegistrationForAccount:account]);
+  int ok = strappy_chatgpt_credentials_read(value,credentials);
+  strappy_chatgpt_json_destroy(value); return ok;
+}
+static BOOL StrappySaveOfficial(StrappyKeychain *keychain, NSString *account,
+  const strappy_chatgpt_credentials *credentials)
+{
+  cJSON *value = strappy_chatgpt_credentials_json(credentials), *field;
+  NSMutableDictionary *record = [NSMutableDictionary dictionary];
+  BOOL ok = value != NULL;
+  cJSON_ArrayForEach(field,value) {
+    NSString *text = [NSString stringWithUTF8String:field->valuestring];
+    if (!text) { ok=NO; break; }
+    [record setObject:text forKey:[NSString stringWithUTF8String:field->string]];
+  }
+  if (ok) ok=[keychain saveOfficialChatGPTRegistration:record forAccount:account];
+  strappy_chatgpt_json_destroy(value); return ok;
+}
+static BOOL StrappyClearOfficial(StrappyKeychain *keychain, NSString *account,
+  strappy_chatgpt_credentials *credentials)
+{
+  strappy_secure_free_string(credentials->access_token); credentials->access_token=NULL;
+  strappy_secure_free_string(credentials->refresh_token); credentials->refresh_token=NULL;
+  strappy_secure_free_string(credentials->id_token); credentials->id_token=NULL;
+  credentials->expires_at_ms=0;
+  credentials->earliest_refresh_at_ms=0;
+  return StrappySaveOfficial(keychain,account,credentials);
+}
+static int StrappyCopyOfficial(const char *account, int force,
+  char **access, char **identity, char **error)
+{
+  StrappyKeychain *keychain=[StrappyKeychain sharedKeychain];
+  NSString *identifier=[NSString stringWithUTF8String:account];
+  NSObject *lock=[keychain credentialLockForProviderIdentifier:@"openai_chatgpt_official"
+    providerAccountIdentifier:identifier];
+  int ok=0;
+  @synchronized(lock) {
+    strappy_chatgpt_credentials current,next;
+    strappy_chatgpt_configuration config;
+    strappy_chatgpt_credentials_init(&current);
+    strappy_chatgpt_credentials_init(&next);
+    strappy_chatgpt_default_configuration(&config);
+    if (!StrappyLoadOfficial(keychain,identifier,&current) || !*current.access_token ||
+        !strappy_chatgpt_has_direct_scope(current.scope)) {
+      strappy_set_error(error,"Continue with ChatGPT and allow ChatGPT plan usage before sending a prompt.");
+    } else {
+      ok=1;
+      long long now=strappy_unix_milliseconds();
+      if (force || current.expires_at_ms<=now ||
+          (current.expires_at_ms-now<=180000 && current.earliest_refresh_at_ms<=now)) {
+        int terminal=0;
+        ok=strappy_chatgpt_refresh(&config,&current,&next,&terminal,error);
+        if (ok) {
+          /* Persist rotated credentials even if the caller/UI was cancelled. */
+          ok=StrappySaveOfficial(keychain,identifier,&next);
+          if (!ok) strappy_set_error(error,"Keychain could not save the renewed ChatGPT session. Sign in again.");
+          if (ok) { strappy_chatgpt_credentials_destroy(&current); current=next; strappy_chatgpt_credentials_init(&next); }
+        } else if (terminal) (void)StrappyClearOfficial(keychain,identifier,&current);
+      }
+      if (ok && !strappy_chatgpt_has_direct_scope(current.scope)) {
+        ok=0; strappy_set_error(error,"ChatGPT plan permission is disabled. Reconnect with ChatGPT to enable it.");
+      }
+      if (ok) {
+        *access=strappy_string_duplicate(current.access_token);
+        *identity=strappy_string_duplicate(current.subject);
+        ok=*access && *identity;
+      }
+    }
+    strappy_chatgpt_credentials_destroy(&current); strappy_chatgpt_credentials_destroy(&next);
+  }
+  return ok;
 }
 static int StrappyServiceCopyCredentials(
   const char *providerID,
@@ -43,6 +137,8 @@ static int StrappyServiceCopyCredentials(
   }
   *accessTokenOut = NULL;
   *accountIdentifierOut = NULL;
+  if (!strcmp(providerID,STRAPPY_PROVIDER_OPENAI_OFFICIAL))
+    return StrappyCopyOfficial(providerAccountID,forceRefresh,accessTokenOut,accountIdentifierOut,errorOut);
   keychain = [StrappyKeychain sharedKeychain];
   accessToken = nil;
   refreshToken = nil;
@@ -253,7 +349,8 @@ int strappy_service_refresh_catalog(const char *db, const char *account)
     int ok;
     strappy_provider_account_record_init(&record);
     ok = strappy_db_get_provider_account(db,account,&record,&error) &&
-        !strcmp(record.provider_id,STRAPPY_PROVIDER_OPENROUTER) &&
+        (!strcmp(record.provider_id,STRAPPY_PROVIDER_OPENROUTER) ||
+         !strcmp(record.provider_id,STRAPPY_PROVIDER_OPENAI_OFFICIAL)) &&
         StrappyServiceCopyCredentials(record.provider_id,account,0,&token,&identity,NULL,&error);
     if (ok) {
         strappy_config config;
@@ -263,7 +360,12 @@ int strappy_service_refresh_catalog(const char *db, const char *account)
         config.api_endpoint = strappy_provider_definition_responses_endpoint(
             strappy_provider_find(record.provider_id),record.responses_endpoint,&error);
         config.api_token = strappy_string_duplicate(token);
-        ok = config.api_endpoint != NULL &&
+        if (!strcmp(record.provider_id,STRAPPY_PROVIDER_OPENAI_OFFICIAL)) {
+            strappy_chatgpt_configuration direct;
+            strappy_chatgpt_default_configuration(&direct);
+            ok = strappy_chatgpt_fetch_models(&direct,token,&json,&error) &&
+                strappy_db_save_official_models_json(db,account,json,&error);
+        } else ok = config.api_endpoint != NULL &&
             strappy_client_fetch_openrouter_user_models_json_with_cancel(&config,&json,&http_status,
             StrappyServiceCancelRefresh,NULL,&error) && strappy_db_save_account_models_json(db,account,json,&error);
         free(json); strappy_config_destroy(&config);
@@ -283,6 +385,70 @@ static int StrappyServiceAccountCommand(const char *db, const cJSON *c, char **r
     strappy_provider_account_record_init(&record);
     if (!strappy_db_get_provider_account(db,account,&record,&error) || !strcmp(record.lifecycle_state,STRAPPY_PROVIDER_ACCOUNT_ARCHIVED)) goto done;
     provider = [NSString stringWithUTF8String:record.provider_id];
+    if (!strcmp(action,"refresh_models")) {
+        ok=strappy_service_refresh_catalog(db,account);
+        goto done;
+    }
+    if ([provider isEqualToString:@"openai_chatgpt_official"] &&
+        strcmp(action,"update_account")) {
+        NSObject *lock=[keychain credentialLockForProviderIdentifier:provider providerAccountIdentifier:identifier];
+        @synchronized(lock) {
+            strappy_chatgpt_credentials current;
+            strappy_chatgpt_configuration config;
+            strappy_chatgpt_default_configuration(&config);
+            strappy_chatgpt_credentials_init(&current);
+            if (!StrappyLoadOfficial(keychain,identifier,&current)) goto official_done;
+            if (!strcmp(action,"official_registration")) {
+                NSString *host;
+                @synchronized([StrappyKeychain class]) {
+                    host=[keychain officialChatGPTHostIdentifier];
+                    if (![host length]) {
+                        char *generated=strappy_chatgpt_new_host_id();
+                        host=generated ? [NSString stringWithUTF8String:generated] : nil;
+                        if (host && ![keychain saveOfficialChatGPTHostIdentifier:host]) host=nil;
+                        free(generated);
+                    }
+                }
+                cJSON *v=strappy_chatgpt_credentials_json(&current);
+                ok=host && v && cJSON_AddStringToObject(v,"host_id",[host UTF8String]);
+                if (ok) { *result=cJSON_PrintUnformatted(v); ok=*result!=NULL; }
+                strappy_chatgpt_json_destroy(v);
+            } else if (!strcmp(action,"save_official")) {
+                strappy_chatgpt_credentials next;
+                if (strappy_chatgpt_credentials_read(cJSON_GetObjectItemCaseSensitive(c,"record"),&next)) {
+                    ok=(!*current.client_id || !strcmp(current.client_id,next.client_id)) &&
+                        (!*current.subject || !strcmp(current.subject,next.subject)) &&
+                        *next.subject && *next.access_token && StrappySaveOfficial(keychain,identifier,&next);
+                    strappy_chatgpt_credentials_destroy(&next);
+                }
+            } else if (!strcmp(action,"credential_status")) {
+                cJSON *v=cJSON_CreateObject();
+                int present=*current.access_token && strappy_chatgpt_has_direct_scope(current.scope);
+                ok=v && cJSON_AddBoolToObject(v,"present",present) &&
+                    cJSON_AddStringToObject(v,"identity",current.subject) &&
+                    cJSON_AddBoolToObject(v,"needs_refresh",present &&
+                      current.expires_at_ms-strappy_unix_milliseconds()<=180000 &&
+                      current.earliest_refresh_at_ms<=strappy_unix_milliseconds()) &&
+                    cJSON_AddBoolToObject(v,"plan_disabled",*current.access_token && !present);
+                if (ok) { *result=cJSON_PrintUnformatted(v); ok=*result!=NULL; }
+                strappy_chatgpt_json_destroy(v);
+            } else if (!strcmp(action,"refresh_oauth")) {
+                char *token=NULL,*identity=NULL;
+                if (!strcmp(current.subject,strappy_command_text(c,"identity"))) {
+                    ok=StrappyCopyOfficial(record.account_id,1,&token,&identity,&error);
+                    if (ok) *result=strappy_string_duplicate(identity);
+                }
+                strappy_secure_free_string(token); strappy_secure_free_string(identity);
+            } else if (!strcmp(action,"delete_oauth") || !strcmp(action,"archive_account")) {
+                ok=strappy_chatgpt_revoke(&config,&current,&error) &&
+                    StrappyClearOfficial(keychain,identifier,&current);
+                if (ok && !strcmp(action,"archive_account")) ok=strappy_db_archive_provider_account(db,account,&error);
+            }
+official_done:
+            strappy_chatgpt_credentials_destroy(&current);
+        }
+        goto done;
+    }
     if (!strcmp(action,"credential_status")) {
         NSString *identity = nil;
         long long expiry = 0, now = strappy_unix_milliseconds();
@@ -335,7 +501,8 @@ static int StrappyServiceAccountCommand(const char *db, const cJSON *c, char **r
         NSString *token = [StrappyCommandString(c,"token") stringByTrimmingCharactersInSet:
             [NSCharacterSet whitespaceAndNewlineCharacterSet]];
         BOOL replace = cJSON_GetObjectItemCaseSensitive(c,"token") != NULL &&
-            ![provider isEqualToString:@"openai_chatgpt"];
+            ![provider isEqualToString:@"openai_chatgpt"] &&
+            ![provider isEqualToString:@"openai_chatgpt_official"];
         BOOL hadPrevious = NO;
         if (![name length] || strappy_command_number(c,"output") < 0 ||
             (replace && [provider isEqualToString:@"openrouter"] && ![token length])) goto done;

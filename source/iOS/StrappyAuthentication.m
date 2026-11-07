@@ -102,6 +102,11 @@ static NSMutableDictionary *StrappyAuthenticationContexts = nil;
 
   if ((self = [super init])) {
     providerAccountIdentifier_ = [providerAccountIdentifier copy];
+    NSEnumerator *accounts = [[StrappySession providerAccountCatalogWithError:NULL] objectEnumerator];
+    NSDictionary *account;
+    while ((account = [accounts nextObject]) != nil)
+      if ([[account objectForKey:@"id"] isEqual:providerAccountIdentifier])
+        official_ = [[account objectForKey:@"provider_id"] isEqual:@"openai_chatgpt_official"];
     accountIdentifier = nil;
     NSDictionary *credential = [StrappySession credentialStatusForProviderAccountIdentifier:
       providerAccountIdentifier error:NULL];
@@ -109,7 +114,10 @@ static NSMutableDictionary *StrappyAuthenticationContexts = nil;
       name:StrappyCredentialStatusDidChangeNotification object:nil];
     loaded = [[credential objectForKey:@"present"] boolValue];
     accountIdentifier = [credential objectForKey:@"identity"];
-    if (loaded) {
+    if (official_ && [[credential objectForKey:@"plan_disabled"] boolValue]) {
+      state_ = StrappyAuthenticationStatePlanDisabled;
+      accountIdentifier_ = [accountIdentifier copy];
+    } else if (loaded) {
       state_ = StrappyAuthenticationStateSignedIn;
       accountIdentifier_ = [accountIdentifier copy];
     } else {
@@ -220,11 +228,33 @@ static NSMutableDictionary *StrappyAuthenticationContexts = nil;
   return shouldCancel;
 }
 
+- (BOOL)isOfficialChatGPT;
+{ return official_; }
+- (BOOL)isProviderEnabled;
+{ return official_ || [[self class] isChatGPTProviderEnabled]; }
+- (BOOL)submitChatGPTCallbackURL:(NSString *)url;
+{
+  @synchronized(self) {
+    if (!official_ || state_ != StrappyAuthenticationStateAwaitingUser ||
+        ![url hasPrefix:@"http://127.0.0.1:"] || [url lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 3500U) return NO;
+    callbackURL_ = [url copy];
+  }
+  return YES;
+}
+- (NSString *)strappyChatGPTAuthorizationCallbackURLWithContext:(id)context;
+{
+  @synchronized(self) {
+    if ([self shouldCancelOperationWithGeneration:[(NSNumber *)context unsignedIntegerValue]]) return nil;
+    NSString *url = callbackURL_;
+    callbackURL_ = nil;
+    return url;
+  }
+}
 - (BOOL)startChatGPTDeviceLogin
 {
   NSUInteger generation;
 
-  if (![[self class] isChatGPTProviderEnabled]) {
+  if (![self isProviderEnabled]) {
     return NO;
   }
   @synchronized(self) {
@@ -237,6 +267,7 @@ static NSMutableDictionary *StrappyAuthenticationContexts = nil;
     operationGeneration_++;
     generation = operationGeneration_;
     cancellationRequested_ = NO;
+    callbackURL_ = nil;
     state_ = StrappyAuthenticationStateRequestingCode;
     verificationURL_ = nil;
     userCode_ = nil;
@@ -261,6 +292,7 @@ static NSMutableDictionary *StrappyAuthenticationContexts = nil;
       cancellationRequested_ = YES;
       operationGeneration_++;
       state_ = StrappyAuthenticationStateCancelled;
+      callbackURL_ = nil;
       verificationURL_ = nil;
       userCode_ = nil;
       errorMessage_ = nil;
@@ -358,7 +390,7 @@ static NSMutableDictionary *StrappyAuthenticationContexts = nil;
   BOOL loaded;
   NSString *providerAccountIdentifier;
 
-  if (![[self class] isChatGPTProviderEnabled]) {
+  if (![self isProviderEnabled]) {
     return NO;
   }
   accountIdentifier = nil;
@@ -379,6 +411,17 @@ static NSMutableDictionary *StrappyAuthenticationContexts = nil;
   if ([[credential objectForKey:@"unavailable"] boolValue]) { [self notifyDidChange]; return NO; }
   loaded = [[credential objectForKey:@"present"] boolValue];
   accountIdentifier = [credential objectForKey:@"identity"];
+  if (official_ && [[credential objectForKey:@"plan_disabled"] boolValue]) {
+    @synchronized(self) {
+      if (![self isOperationInFlight]) {
+        state_ = StrappyAuthenticationStatePlanDisabled;
+        accountIdentifier_ = [accountIdentifier copy];
+        errorMessage_ = nil;
+      }
+    }
+    [self notifyDidChange];
+    return NO;
+  }
   if (!loaded) {
     stateChanged = NO;
     @synchronized(self) {

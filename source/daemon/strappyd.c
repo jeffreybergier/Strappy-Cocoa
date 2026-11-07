@@ -6,6 +6,7 @@
 #include "../shared/strappy_cocoa.h"
 #include "strappy_client.h"
 #include "strappy_openai_oauth.h"
+#include "strappy_chatgpt_signin.h"
 #include "../shared/strappy_db.h"
 #include "strappy_model_catalog.h"
 #include <errno.h>
@@ -193,6 +194,7 @@ int main(int argc, char **argv)
     sprintf(ca_path, "%s/cacert.pem", argv[3]);
     if (chdir("/") != 0 || !strappy_client_set_cainfo(ca_path, &configuration_error) ||
         !strappy_openai_oauth_set_cainfo(ca_path, &configuration_error) ||
+        !strappy_chatgpt_set_cainfo(ca_path, &configuration_error) ||
         !strappy_service_credentials_configure()) goto done;
     execution = strappy_execution_open(server, argv[2], argv[3]);
     if (!execution) goto done;

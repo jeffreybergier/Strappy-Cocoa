@@ -969,8 +969,8 @@ static int strappy_tools_server_schema_is_enabled(
   }
   if ((allowed_names != NULL) && (allowed_name_count > 0U) &&
       !strappy_tools_name_is_allowed(type, allowed_names, allowed_name_count) &&
-      !((definition->request_profile ==
-           STRAPPY_PROVIDER_REQUEST_CHATGPT_CODEX) &&
+      !(((definition->request_profile == STRAPPY_PROVIDER_REQUEST_CHATGPT_CODEX) ||
+         (definition->request_profile == STRAPPY_PROVIDER_REQUEST_CHATGPT_DIRECT)) &&
         (strcmp(type, STRAPPY_TOOL_WEB_SEARCH) == 0) &&
         strappy_tools_name_is_allowed(STRAPPY_TOOL_OPENROUTER_WEB_SEARCH,
                                       allowed_names,
@@ -1400,6 +1400,25 @@ static char *strappy_tools_responses_json_from_chat_json(
     }
   }
 
+  if (provider == STRAPPY_PROVIDER_KIND_OPENAI_OFFICIAL &&
+      cJSON_GetArraySize(responses_tools) > 0) {
+    cJSON *wrapper=cJSON_CreateArray(), *space=cJSON_CreateObject(), *tool;
+    cJSON_ArrayForEach(tool,responses_tools) {
+      cJSON *strict=cJSON_GetObjectItemCaseSensitive(tool,"strict");
+      if (cJSON_IsNull(strict)) cJSON_ReplaceItemInObjectCaseSensitive(tool,"strict",cJSON_CreateFalse());
+    }
+    if (!wrapper || !space || !cJSON_AddStringToObject(space,"type","namespace") ||
+        !cJSON_AddStringToObject(space,"name","strappy") ||
+        !cJSON_AddStringToObject(space,"description","Strappy local tools") ||
+        !cJSON_AddItemToArray(wrapper,space)) {
+      cJSON_Delete(space); cJSON_Delete(wrapper); cJSON_Delete(responses_tools);
+      cJSON_Delete(chat_tools); return NULL;
+    }
+    if (!cJSON_AddItemToObject(space,"tools",responses_tools)) {
+      cJSON_Delete(wrapper); cJSON_Delete(responses_tools); cJSON_Delete(chat_tools); return NULL;
+    }
+    responses_tools=wrapper;
+  }
   if (!strappy_tools_responses_append_server_tools(responses_tools,
                                                    resource_dir,
                                                    allowed_names,

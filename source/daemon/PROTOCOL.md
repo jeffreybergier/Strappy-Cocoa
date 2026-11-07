@@ -305,7 +305,8 @@ Operation 25 actions:
 - Credential actions (`update_account`, `archive_account`, `refresh_oauth`,
   `delete_oauth`) require operation 30 jobs; they are rejected on the ordinary
   mutation operation.
-  `save_oauth` is an internal service operation and is rejected over IPC.
+  `save_oauth`, `save_official`, and `official_registration` are internal service
+  operations and are rejected over IPC.
 
 Only prompt submission is automatically retried by the client. A lost mutation
 acknowledgment requires reading committed state before an explicit retry.
@@ -317,18 +318,25 @@ connection workers, outside the metadata control lock. Version 7 requires a
 matching app/service pair; reader ABI 2 and SQLite `user_version` 1 are unchanged.
 
 - `auth_start`: active ChatGPT account `id` and 64-character lowercase hexadecimal
-  `key`. Starts device authorization; a retained key resolves to the same job,
+  `key`. Starts legacy device authorization or official browser authorization
+  according to the selected account's provider; a retained key resolves to the same job,
   and another account using that key conflicts. A new login is refused while
   that account has unfinished jobs.
 - `credential_start`: active account `id`, opaque `key`, `credential_action`,
   and the action's fields. Actions are `credential_status`, `update_account`,
-  `refresh_oauth`, `delete_oauth`, and `archive_account`. Account updates use the
+  `refresh_oauth`, `delete_oauth`, `archive_account`, and official-account
+  `refresh_models`. Account updates use the
   existing `name`, `endpoint`, `output`, optional `token` fields; refresh uses
   expected `identity`. Other actions require only the account. Reusing a retained
   credential-start key returns conflict; clients submit once and only poll.
 - `auth_status`: account `id` and `key`. A missing key returns `state: unknown`.
   It must never be interpreted as permission to replay a mutation.
-- `auth_cancel`: cancels a device authorization job. Credential mutations cannot
+- `auth_callback`: official account `id`, pending authorization `key`, and
+  `callback`, the complete returned loopback callback URL (at most 3500 bytes,
+  additionally bounded by the 4096-byte encoded control-command limit).
+  Only an awaiting official authorization accepts it. It is transient and
+  state/redirect/registration-validated by the daemon, never stored in SQLite.
+- `auth_cancel`: cancels a device or browser authorization job. Credential mutations cannot
   be cancelled after acceptance; status is returned without changing their work.
 
 Snapshots contain `state`, public `url`, `code`, `identity`, and `result` strings.
@@ -336,7 +344,11 @@ Login states are `requesting_code`, `awaiting_user`, `signed_in`, `failed`, and
 `cancelled`. Credential states are `queued`, `running`, `completed`, and `failed`.
 On completion, `result` is empty for mutations, a display identity for refresh,
 or a JSON-encoded public object (`present`, `identity`, `needs_refresh`) for
-credential status. It never contains access, refresh, bearer or device tokens.
+credential status. Official status additionally reports `plan_disabled` when
+validated sign-in lacks direct-plan permission. A saved sign-in can therefore
+coexist with an authorization job's explanatory `failed` result. Official browser
+jobs have an empty `code` and a transient authorization `url`; they never include
+an ID-token hint. Status never contains access, refresh, ID, bearer or device tokens.
 No secrets or raw job payloads are persisted to SQLite.
 
 Acceptance returns before Keychain/network work. Clients query status after an

@@ -39,7 +39,7 @@ static char *search_text(size_t count, const char *const *values)
 static int contains(const char *text, const char *needle) { return strstr(text,needle)!=NULL; }
 static const char *provider_title(const char *provider)
 {
-  return !strcmp(provider,"openrouter") ? "OpenRouter" : (!strcmp(provider,"openai_chatgpt") ? "ChatGPT" : "Custom");
+  return !strcmp(provider,"openrouter") ? "OpenRouter" : (!strcmp(provider,"openai_chatgpt") ? "ChatGPT — Legacy" : "Custom");
 }
 static const char *string(const char *value) { return value != NULL ? value : ""; }
 static int compare(const void *a,const void *b)

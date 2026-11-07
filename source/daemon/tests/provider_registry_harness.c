@@ -41,7 +41,7 @@ int main(void)
   price = NULL;
   strappy_secure_free_string(NULL);
   strappy_secure_free_string(strappy_string_duplicate("credential"));
-  ok = (strappy_provider_count() == 3U) &&
+  ok = (strappy_provider_count() == 4U) &&
     (strappy_unix_milliseconds() > 0LL) &&
     strappy_provider_registry_is_complete(&error);
   for (index = 0U; ok && (index < strappy_provider_count()); index++) {
@@ -185,6 +185,15 @@ int main(void)
   free(endpoint);
   free(error);
 
+  {
+    const strappy_provider_definition *official=strappy_provider_find(STRAPPY_PROVIDER_OPENAI_OFFICIAL);
+    ok=ok && official && official->credential_kind==STRAPPY_PROVIDER_CREDENTIAL_OAUTH_BROWSER &&
+      official->request_profile==STRAPPY_PROVIDER_REQUEST_CHATGPT_DIRECT &&
+      official->response_transport==STRAPPY_PROVIDER_TRANSPORT_SSE &&
+      official->catalog_kind==STRAPPY_PROVIDER_CATALOG_REMOTE_ACCOUNT &&
+      !official->allows_endpoint_override &&
+      !strcmp(official->default_responses_endpoint,"https://api.openai.com/v1/responses");
+  }
   if (!ok) {
     fprintf(stderr, "Provider registry harness failed.\n");
     return 1;

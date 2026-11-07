@@ -17,6 +17,7 @@ typedef struct strappy_sse_parser {
   size_t completed_output_count;
   char *terminal_json;
   int terminal_received;
+  int legacy_done_received; /* Direct ChatGPT requires response.completed. */
 } strappy_sse_parser;
 
 void strappy_sse_parser_init(strappy_sse_parser *parser);

@@ -113,6 +113,11 @@ static void StrappyAuthenticationReplaceString(NSString **slot,
 
   if ((self = [super init])) {
     providerAccountIdentifier_ = [providerAccountIdentifier copy];
+    NSEnumerator *accounts = [[StrappySession providerAccountCatalogWithError:NULL] objectEnumerator];
+    NSDictionary *account;
+    while ((account = [accounts nextObject]) != nil)
+      if ([[account objectForKey:@"id"] isEqual:providerAccountIdentifier])
+        official_ = [[account objectForKey:@"provider_id"] isEqual:@"openai_chatgpt_official"];
     accountIdentifier = nil;
     NSDictionary *credential = [StrappySession credentialStatusForProviderAccountIdentifier:
       providerAccountIdentifier error:NULL];
@@ -120,7 +125,10 @@ static void StrappyAuthenticationReplaceString(NSString **slot,
       name:StrappyCredentialStatusDidChangeNotification object:nil];
     loaded = [[credential objectForKey:@"present"] boolValue];
     accountIdentifier = [credential objectForKey:@"identity"];
-    if (loaded) {
+    if (official_ && [[credential objectForKey:@"plan_disabled"] boolValue]) {
+      state_ = StrappyAuthenticationStatePlanDisabled;
+      StrappyAuthenticationReplaceString(&accountIdentifier_, accountIdentifier);
+    } else if (loaded) {
       state_ = StrappyAuthenticationStateSignedIn;
       StrappyAuthenticationReplaceString(&accountIdentifier_,
                                           accountIdentifier);
@@ -232,11 +240,34 @@ static void StrappyAuthenticationReplaceString(NSString **slot,
   return shouldCancel;
 }
 
+- (BOOL)isOfficialChatGPT;
+{ return official_; }
+- (BOOL)isProviderEnabled;
+{ return official_ || [[self class] isChatGPTProviderEnabled]; }
+- (BOOL)submitChatGPTCallbackURL:(NSString *)url;
+{
+  @synchronized(self) {
+    if (!official_ || state_ != StrappyAuthenticationStateAwaitingUser ||
+        ![url hasPrefix:@"http://127.0.0.1:"] || [url lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 3500U) return NO;
+    StrappyAuthenticationReplaceString(&callbackURL_,url);
+  }
+  return YES;
+}
+- (NSString *)strappyChatGPTAuthorizationCallbackURLWithContext:(id)context;
+{
+  @synchronized(self) {
+    if ([self shouldCancelOperationWithGeneration:[(NSNumber *)context XP_unsignedIntegerValue]]) return nil;
+    NSString *url = [[callbackURL_ copy] autorelease];
+    StrappyAuthenticationReplaceString(&callbackURL_,nil);
+    return url;
+  }
+  return nil;
+}
 - (BOOL)startChatGPTDeviceLogin
 {
   NSUInteger generation;
 
-  if (![[self class] isChatGPTProviderEnabled]) {
+  if (![self isProviderEnabled]) {
     return NO;
   }
   @synchronized(self) {
@@ -246,6 +277,7 @@ static void StrappyAuthenticationReplaceString(NSString **slot,
     operationGeneration_++;
     generation = operationGeneration_;
     cancellationRequested_ = NO;
+    StrappyAuthenticationReplaceString(&callbackURL_,nil);
     state_ = StrappyAuthenticationStateRequestingCode;
     StrappyAuthenticationReplaceString(&verificationURL_, nil);
     StrappyAuthenticationReplaceString(&userCode_, nil);
@@ -270,6 +302,7 @@ static void StrappyAuthenticationReplaceString(NSString **slot,
       cancellationRequested_ = YES;
       operationGeneration_++;
       state_ = StrappyAuthenticationStateCancelled;
+      StrappyAuthenticationReplaceString(&callbackURL_,nil);
       StrappyAuthenticationReplaceString(&verificationURL_, nil);
       StrappyAuthenticationReplaceString(&userCode_, nil);
       StrappyAuthenticationReplaceString(&errorMessage_, nil);
@@ -368,7 +401,7 @@ static void StrappyAuthenticationReplaceString(NSString **slot,
   BOOL loaded;
   NSString *providerAccountIdentifier;
 
-  if (![[self class] isChatGPTProviderEnabled]) {
+  if (![self isProviderEnabled]) {
     return NO;
   }
   accountIdentifier = nil;
@@ -387,6 +420,17 @@ static void StrappyAuthenticationReplaceString(NSString **slot,
   if ([[credential objectForKey:@"unavailable"] boolValue]) { [self notifyDidChange]; return NO; }
   loaded = [[credential objectForKey:@"present"] boolValue];
   accountIdentifier = [credential objectForKey:@"identity"];
+  if (official_ && [[credential objectForKey:@"plan_disabled"] boolValue]) {
+    @synchronized(self) {
+      if (![self isOperationInFlight]) {
+        state_ = StrappyAuthenticationStatePlanDisabled;
+        StrappyAuthenticationReplaceString(&accountIdentifier_, accountIdentifier);
+        StrappyAuthenticationReplaceString(&errorMessage_, nil);
+      }
+    }
+    [self notifyDidChange];
+    return NO;
+  }
   if (!loaded) {
     @synchronized(self) {
       if (![self isOperationInFlight]) {
@@ -529,6 +573,7 @@ static void StrappyAuthenticationReplaceString(NSString **slot,
   [accountIdentifier_ release];
   [providerAccountIdentifier_ release];
   [errorMessage_ release];
+  [callbackURL_ release];
   [super dealloc];
 }
 

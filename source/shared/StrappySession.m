@@ -677,7 +677,8 @@ static NSString *StrappyServiceCommand(unsigned int operation, NSDictionary *val
   NSString *action = [values objectForKey:@"action"];
   BOOL credential = [action isEqualToString:@"credential_status"] ||
     [action isEqualToString:@"update_account"] || [action isEqualToString:@"archive_account"] ||
-    [action isEqualToString:@"delete_oauth"] || [action isEqualToString:@"refresh_oauth"];
+    [action isEqualToString:@"delete_oauth"] || [action isEqualToString:@"refresh_oauth"] ||
+    [action isEqualToString:@"refresh_models"];
   NSCAssert(!credential || ![NSThread XP_isMainThread], @"Credential jobs must wait off the main thread");
   result = credential ? strappy_store_client_credential(command,&status) :
     strappy_store_client_mutation(operation,command,&status);
@@ -1875,6 +1876,14 @@ static uint64_t StrappyObservationToken;
     @"delete_oauth",@"action",StrappyText(identifier),@"id",nil],error) != nil;
 }
 
++ (BOOL)refreshModelsForProviderAccountIdentifier:(NSString *)identifier
+                                           error:(NSError **)error;
+{
+  return StrappyServiceCommand(STRAPPY_IPC_MUTATE,
+    [NSDictionary dictionaryWithObjectsAndKeys:@"refresh_models",@"action",
+      StrappyText(identifier),@"id",nil],error) != nil;
+}
+
 + (BOOL)isChatGPTProviderEnabled
 {
   return strappy_provider_chatgpt_is_enabled() ? YES : NO;
@@ -1907,9 +1916,14 @@ static uint64_t StrappyObservationToken;
     const cJSON *state, *url, *code, *account;
     BOOL cancelled = [observer strappyChatGPTAuthorizationShouldCancelWithContext:operationContext];
     if (error) *error = nil;
+    NSString *manual = nil;
+    if (!cancelled && displayedCode && [observer respondsToSelector:
+        @selector(strappyChatGPTAuthorizationCallbackURLWithContext:)])
+      manual = [observer strappyChatGPTAuthorizationCallbackURLWithContext:operationContext];
     reply = StrappyServiceCommand(STRAPPY_IPC_AUTH,
-      [NSDictionary dictionaryWithObjectsAndKeys:cancelled ? @"auth_cancel" : action,@"action",
-        identifier,@"id",key,@"key",nil],error);
+      [NSDictionary dictionaryWithObjectsAndKeys:cancelled ? @"auth_cancel" :
+        ([manual length] ? @"auth_callback" : action),@"action",
+        identifier,@"id",key,@"key",StrappyText(manual),@"callback",nil],error);
     snapshot = reply ? cJSON_Parse([reply UTF8String]) : NULL;
     state = cJSON_GetObjectItemCaseSensitive(snapshot,"state");
     url = cJSON_GetObjectItemCaseSensitive(snapshot,"url");
@@ -1931,6 +1945,11 @@ static uint64_t StrappyObservationToken;
       (cJSON_IsString(state) && (!strcmp(state->valuestring,"failed") || !strcmp(state->valuestring,"cancelled")));
     if (unknown && error) *error = [self errorFromCString:
       "The service lost the sign-in status. Check credential state before starting another sign-in."];
+    if (finished && !identity && !cancelled && error && !*error) {
+      const cJSON *message=cJSON_GetObjectItemCaseSensitive(snapshot,"result");
+      if (cJSON_IsString(message) && *message->valuestring)
+        *error=[self errorFromCString:message->valuestring];
+    }
     cJSON_Delete(snapshot);
     if (finished && !identity && error != NULL && *error == nil)
       *error = [self errorFromCString:cancelled ? "ChatGPT sign-in cancelled." : "ChatGPT sign-in failed."];
@@ -2220,8 +2239,10 @@ static uint64_t StrappyObservationToken;
 
   if ([providerIdentifier isEqualToString:@"openrouter"]) {
     baseName = @"OpenRouter";
+  } else if ([providerIdentifier isEqualToString:@"openai_chatgpt_official"]) {
+    baseName = @"ChatGPT — Official";
   } else if ([providerIdentifier isEqualToString:@"openai_chatgpt"]) {
-    baseName = @"ChatGPT";
+    baseName = @"ChatGPT — Legacy";
   } else {
     baseName = @"Custom";
   }
@@ -2535,6 +2556,32 @@ static uint64_t StrappyObservationToken;
   models = [StrappySession modelCatalogFromList:&list];
   strappy_model_record_list_destroy(&list);
   return models;
+}
+
++ (NSDictionary *)officialModelCatalogsForAccounts:(NSArray *)accounts;
+{
+  NSMutableDictionary *catalogs = [NSMutableDictionary dictionary];
+  NSEnumerator *enumerator = [accounts objectEnumerator];
+  NSDictionary *account;
+  while ((account = [enumerator nextObject]) != nil) {
+    NSString *identifier = [account objectForKey:@"id"];
+    strappy_model_record_list list;
+    char *message = NULL;
+    NSArray *models = [NSArray array];
+    if (![[account objectForKey:@"provider_id"]
+          isEqualToString:@"openai_chatgpt_official"] ||
+        [identifier length] == 0U) continue;
+    strappy_model_record_list_init(&list);
+    if (strappy_db_list_models_for_account(
+          [[self sessionsDatabasePath] UTF8String], [identifier UTF8String],
+          NULL, 1, &list, &message)) {
+      models = [self modelCatalogFromList:&list];
+    }
+    [catalogs setObject:models forKey:identifier];
+    strappy_model_record_list_destroy(&list);
+    free(message);
+  }
+  return catalogs;
 }
 
 + (NSArray *)allowedModelCatalogWithError:(NSError **)error
@@ -4484,7 +4531,8 @@ static void StrappyModelListIdentifier(void *context, const char *identifier)
       [StrappySession dictionaryFromModelRecord:&records.records[index]]];
     NSString *provider = [row objectForKey:@"provider_id"];
     NSString *name = [provider isEqualToString:@"openrouter"] ? @"OpenRouter" :
-      ([provider isEqualToString:@"openai_chatgpt"] ? @"ChatGPT" : NSLocalizedString(@"Custom",nil));
+      ([provider isEqualToString:@"openai_chatgpt"] ? @"ChatGPT — Legacy" :
+       ([provider isEqualToString:@"openai_chatgpt_official"] ? @"ChatGPT — Official" : NSLocalizedString(@"Custom",nil)));
     [row setObject:name forKey:@"provider_name"];
     [rows addObject:row];
   }

@@ -17,11 +17,23 @@ sidebar-probe_CORE = static
 sidebar-probe_SIGN = $(auth-probe_SIGN)
 sidebar-probe_LDFLAGS = $(auth-probe_LDFLAGS)
 auth-probe_TYPE = executable
-auth-probe_SOURCES = auth_harness.c ../strappy_auth.c $(STRAPPY_STORE_SOURCES)
+auth-probe_SOURCES = auth_harness.c ../strappy_auth.c ../strappy_chatgpt_signin.c ../../shared/XPFoundation/strappy_ipc_platform.c $(STRAPPY_STORE_SOURCES)
 auth-probe_FLAGS = -DSTRAPPY_DB_WRITER=1 -I../ -I../../shared
 auth-probe_CORE = static
 auth-probe_SIGN = $(if $(filter iOS,$(PLATFORM)),1,0)
 auth-probe_LDFLAGS = -framework Foundation -framework CoreFoundation -framework SystemConfiguration -framework Security -lobjc
+official-signin-probe_TYPE = executable
+official-signin-probe_SOURCES = official_signin_harness.c ../strappy_chatgpt_signin.c ../../shared/XPFoundation/strappy_ipc_platform.c ../../shared/strappy_core.c
+official-signin-probe_FLAGS = $(auth-probe_FLAGS) -DSTRAPPY_ENABLE_LOOPBACK_HTTP_TESTS=1
+official-signin-probe_CORE = static
+official-signin-probe_SIGN = $(auth-probe_SIGN)
+official-signin-probe_LDFLAGS = $(auth-probe_LDFLAGS)
+official-catalog-probe_TYPE = executable
+official-catalog-probe_SOURCES = official_catalog_harness.c $(STRAPPY_STORE_SOURCES)
+official-catalog-probe_FLAGS = $(auth-probe_FLAGS)
+official-catalog-probe_CORE = static
+official-catalog-probe_SIGN = $(auth-probe_SIGN)
+official-catalog-probe_LDFLAGS = $(auth-probe_LDFLAGS)
 schema-probe_TYPE = executable
 schema-probe_SOURCES = schema_harness.c $(STRAPPY_STORE_SOURCES)
 schema-probe_FLAGS = $(auth-probe_FLAGS)

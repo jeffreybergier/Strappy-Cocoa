@@ -388,8 +388,10 @@ titleForFooterInSection:(NSInteger)section
       @"name")];
     if ([provider isEqualToString:@"openrouter"]) {
       [[cell detailTextLabel] setText:@"OpenRouter"];
+    } else if ([provider isEqualToString:@"openai_chatgpt_official"]) {
+      [[cell detailTextLabel] setText:@"ChatGPT — Official"];
     } else if ([provider isEqualToString:@"openai_chatgpt"]) {
-      [[cell detailTextLabel] setText:@"ChatGPT"];
+      [[cell detailTextLabel] setText:@"ChatGPT — Legacy"];
     } else {
       [[cell detailTextLabel] setText:NSLocalizedString(@"Custom", nil)];
     }

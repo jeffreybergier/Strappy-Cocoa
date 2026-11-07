@@ -103,7 +103,8 @@ static cJSON *call(strappy_auth *auth,const char *action,const char *account,int
     cJSON_AddStringToObject(command,"key",retry);
     assert(strappy_auth_command(auth,command,&result)==expected);
     if (result) {
-        assert(!strstr(result,"SECRET") && !strstr(result,"access_token") && !strstr(result,"refresh_token"));
+        assert(!strstr(result,"SECRET") && !strstr(result,"access_token") &&
+            !strstr(result,"refresh_token") && !strstr(result,"id_token"));
         snapshot=cJSON_Parse(result); assert(snapshot);
     }
     free(result); cJSON_Delete(command); return snapshot;
@@ -182,6 +183,9 @@ static void credential_tests(const char *db, const char *account, const char *ot
     strappy_auth_close(auth);
     pthread_mutex_lock(&fixture_mutex); assert(deletes==3); pthread_mutex_unlock(&fixture_mutex);
 }
+int strappy_service_refresh_catalog(const char *db, const char *account)
+{ (void)db; (void)account; return 1; }
+
 int main(void)
 {
     char path[]="/tmp/strappy-auth-XXXXXX",db[512],*account=NULL,*other=NULL;
@@ -192,6 +196,20 @@ int main(void)
     assert(strappy_db_create_provider_account(db,"openai_chatgpt","Auth fixture",NULL,&account,NULL));
     assert(strappy_db_create_provider_account(db,"other","Other fixture",NULL,&other,NULL));
     auth=strappy_auth_open(db,NULL); assert(auth);
+    {
+        const char *private_actions[]={"save_oauth","save_official","official_registration"};
+        size_t i;
+        for (i=0;i<sizeof(private_actions)/sizeof(private_actions[0]);++i) {
+            cJSON *command=cJSON_CreateObject(); char *result=NULL;
+            cJSON_Delete(call(auth,private_actions[i],account,0,STRAPPY_IPC_INVALID));
+            cJSON_AddStringToObject(command,"action","credential_start");
+            cJSON_AddStringToObject(command,"id",account);
+            cJSON_AddStringToObject(command,"key","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+            cJSON_AddStringToObject(command,"credential_action",private_actions[i]);
+            assert(strappy_auth_command(auth,command,&result)==STRAPPY_IPC_INVALID);
+            assert(result==NULL); cJSON_Delete(command);
+        }
+    }
     cJSON_Delete(call(auth,"auth_start",other,0,STRAPPY_IPC_INVALID));
     cJSON_Delete(call(auth,"auth_start",account,0,STRAPPY_IPC_OK));
     wait_state(auth,account,0,"awaiting_user");

@@ -1021,6 +1021,8 @@ static int strappy_responses_analyze_json(
     message = cJSON_IsObject(value) ?
       cJSON_GetObjectItem(value, "message") : NULL;
     code = cJSON_IsObject(value) ? cJSON_GetObjectItem(value, "code") : NULL;
+    if (code == NULL && cJSON_IsObject(value))
+      code = cJSON_GetObjectItem(value,"type");
     resets_at = cJSON_IsObject(value) ?
       cJSON_GetObjectItem(value, "resets_at") : NULL;
     analysis->error_message = ((message != NULL) &&
@@ -1051,6 +1053,21 @@ static int strappy_responses_analyze_json(
       analysis->has_plan_resets_at =
         ((double)analysis->plan_resets_at_seconds ==
          resets_at->valuedouble) ? 1 : 0;
+    }
+  }
+
+  if (!analysis->has_api_error) {
+    cJSON *type = cJSON_GetObjectItemCaseSensitive(root,"type");
+    cJSON *detail = cJSON_GetObjectItemCaseSensitive(root,"detail");
+    if (detail != NULL || (cJSON_IsString(type) &&
+        !strcmp(type->valuestring,"error"))) {
+      analysis->has_api_error=1;
+      analysis->valid_response=1;
+      analysis->error_message=strappy_responses_json_value_text(detail ?
+        detail : cJSON_GetObjectItemCaseSensitive(root,"message"));
+      if (analysis->error_type==NULL)
+        analysis->error_type=strappy_responses_json_value_text(
+          cJSON_GetObjectItemCaseSensitive(root,"code"));
     }
   }
 
@@ -1506,6 +1523,31 @@ static char *strappy_responses_session_key(long long session_id)
   return strappy_string_duplicate(buffer);
 }
 
+static int strappy_responses_append_wire_item(strappy_responses_buffer *buffer,
+  const char *json, const strappy_provider_definition *definition)
+{
+  cJSON *item;
+  char *wire;
+  int ok;
+  if (definition->request_profile != STRAPPY_PROVIDER_REQUEST_CHATGPT_DIRECT)
+    return strappy_responses_buffer_append_string(buffer,json);
+  item=cJSON_Parse(json);
+  if (!item) return 0;
+  {
+    const cJSON *type=cJSON_GetObjectItemCaseSensitive(item,"type");
+    const cJSON *role=cJSON_GetObjectItemCaseSensitive(item,"role");
+    if (cJSON_IsString(role) && !strcmp(role->valuestring,"system")) {
+      if (!cJSON_ReplaceItemInObjectCaseSensitive(item,"role",
+            cJSON_CreateString("developer"))) { cJSON_Delete(item); return 0; }
+    }
+    if (cJSON_IsString(type) && !strcmp(type->valuestring,"function_call") &&
+        !cJSON_GetObjectItemCaseSensitive(item,"namespace") &&
+        !cJSON_AddStringToObject(item,"namespace","strappy")) { cJSON_Delete(item); return 0; }
+  }
+  wire=cJSON_PrintUnformatted(item); cJSON_Delete(item);
+  ok=wire && strappy_responses_buffer_append_string(buffer,wire); free(wire); return ok;
+}
+
 static char *strappy_responses_build_request_json(
   const strappy_config *config,
   strappy_provider_kind provider,
@@ -1585,8 +1627,12 @@ static char *strappy_responses_build_request_json(
   memset(&buffer, 0, sizeof(buffer));
   ok = strappy_responses_buffer_append_string(&buffer, "{\"model\":") &&
        strappy_responses_buffer_append_string(&buffer, model_json);
-  if (ok && (definition->request_profile ==
-             STRAPPY_PROVIDER_REQUEST_CHATGPT_CODEX)) {
+  if (definition->request_profile == STRAPPY_PROVIDER_REQUEST_CHATGPT_DIRECT)
+    max_output_tokens = 0LL;
+  if (ok && ((definition->request_profile ==
+              STRAPPY_PROVIDER_REQUEST_CHATGPT_CODEX) ||
+             (definition->request_profile ==
+              STRAPPY_PROVIDER_REQUEST_CHATGPT_DIRECT))) {
     ok = strappy_responses_buffer_append_string(
            &buffer,
            ",\"stream\":true,\"store\":false,\"prompt_cache_key\":") &&
@@ -1632,9 +1678,8 @@ static char *strappy_responses_build_request_json(
       ok = strappy_responses_buffer_append_string(&buffer, ",");
     }
     if (ok) {
-      ok = strappy_responses_buffer_append_string(
-        &buffer,
-        history->records[index].raw_json);
+      ok = strappy_responses_append_wire_item(
+        &buffer, history->records[index].raw_json, definition);
     }
   }
   for (index = 0U; ok && (index < new_items->count); index++) {
@@ -1642,15 +1687,15 @@ static char *strappy_responses_build_request_json(
       ok = strappy_responses_buffer_append_string(&buffer, ",");
     }
     if (ok) {
-      ok = strappy_responses_buffer_append_string(&buffer,
-                                                  new_items->items[index]);
+      ok = strappy_responses_append_wire_item(&buffer,
+        new_items->items[index], definition);
     }
   }
 
   ok = ok && strappy_responses_buffer_append_string(
     &buffer,
-    (definition->request_profile ==
-       STRAPPY_PROVIDER_REQUEST_CHATGPT_CODEX) &&
+    ((definition->request_profile == STRAPPY_PROVIDER_REQUEST_CHATGPT_CODEX) ||
+     (definition->request_profile == STRAPPY_PROVIDER_REQUEST_CHATGPT_DIRECT)) &&
       strappy_web_provider_is_enabled(config->web_provider) ?
       "],\"include\":[\"reasoning.encrypted_content\","
         "\"web_search_call.action.sources\"]," :
@@ -1662,8 +1707,8 @@ static char *strappy_responses_build_request_json(
      strappy_responses_buffer_append_string(
        &buffer,
        "\"reasoning\":{\"enabled\":true,\"summary\":\"auto\"},")) &&
-    ((definition->request_profile !=
-       STRAPPY_PROVIDER_REQUEST_GENERIC_RESPONSES) ||
+    (((definition->request_profile != STRAPPY_PROVIDER_REQUEST_GENERIC_RESPONSES) &&
+      (definition->request_profile != STRAPPY_PROVIDER_REQUEST_CHATGPT_DIRECT)) ||
      !reasoning_enabled ||
      strappy_responses_buffer_append_string(
        &buffer,
@@ -2080,8 +2125,8 @@ static int strappy_responses_prepare_runtime(
     strappy_responses_secure_free(runtime->config.api_token);
     runtime->config.api_token = NULL;
   }
-  if (runtime->provider_definition->credential_kind ==
-      STRAPPY_PROVIDER_CREDENTIAL_OAUTH_DEVICE) {
+  if (runtime->provider_definition->credential_kind == STRAPPY_PROVIDER_CREDENTIAL_OAUTH_DEVICE ||
+      runtime->provider_definition->credential_kind == STRAPPY_PROVIDER_CREDENTIAL_OAUTH_BROWSER) {
     if ((strappy_responses_provider_credentials_callback == NULL) ||
         !strappy_responses_provider_credentials_callback(
           runtime->provider_id,
@@ -2279,7 +2324,9 @@ static int strappy_responses_error_type_is_retryable(const char *type)
     (strcmp(type, "provider_unavailable") == 0) ||
     (strcmp(type, "timeout") == 0) ||
     (strcmp(type, "server") == 0) ||
-    (strcmp(type, "server_error") == 0);
+    (strcmp(type, "server_error") == 0) ||
+    (strcmp(type, "subscription_sharing_usage_unavailable") == 0) ||
+    (strcmp(type, "subscription_sharing_user_unavailable") == 0);
 }
 
 static int strappy_responses_is_chatgpt_plan_limit(
@@ -2338,6 +2385,8 @@ static int strappy_responses_should_retry(
   if (http->cancelled) {
     return 0;
   }
+  if (provider == STRAPPY_PROVIDER_KIND_OPENAI_OFFICIAL && http->response_event_received)
+    return 0; /* Never replay an already-started official inference implicitly. */
   if (strappy_responses_is_chatgpt_plan_limit(provider, http, analysis)) {
     return 0;
   }
@@ -2829,7 +2878,11 @@ static char *strappy_responses_failure_message(
   char buffer[1024];
   int written;
 
-  if (strappy_responses_is_chatgpt_plan_limit(provider, http, analysis)) {
+  if (provider == STRAPPY_PROVIDER_KIND_OPENAI_OFFICIAL &&
+      strappy_responses_is_chatgpt_plan_limit(provider,http,analysis)) {
+    written=snprintf(buffer,sizeof(buffer),
+      "ChatGPT usage limit reached. Use Manage usage in Accounts to review your app or workspace limit. No other account or billing path was used.");
+  } else if (strappy_responses_is_chatgpt_plan_limit(provider, http, analysis)) {
     if ((analysis != NULL) && analysis->has_plan_resets_at) {
       written = snprintf(
         buffer,
@@ -3100,6 +3153,10 @@ static int strappy_responses_send_round(
     "\"originator\":\"strappy\","
     "\"chatgpt-account-id\":\"[REDACTED]\","
     "\"Authorization\":\"Bearer [REDACTED]\"}";
+  static const char *official_request_headers_json =
+    "{\"Content-Type\":\"application/json\","
+    "\"Accept\":\"text/event-stream\","
+    "\"Authorization\":\"Bearer [REDACTED]\"}";
   static const char *generic_request_headers_json =
     "{\"Content-Type\":\"application/json\","
     "\"Accept\":\"application/json\","
@@ -3119,6 +3176,8 @@ static int strappy_responses_send_round(
   if (runtime->provider_definition->request_profile ==
       STRAPPY_PROVIDER_REQUEST_CHATGPT_CODEX) {
     request_headers_json = chatgpt_request_headers_json;
+  } else if (runtime->provider_definition->request_profile == STRAPPY_PROVIDER_REQUEST_CHATGPT_DIRECT) {
+    request_headers_json = official_request_headers_json;
   } else if (runtime->provider_definition->request_profile ==
              STRAPPY_PROVIDER_REQUEST_OPENROUTER) {
     request_headers_json = openrouter_request_headers_json;
@@ -3209,8 +3268,8 @@ static int strappy_responses_send_round(
     client_ok = strappy_client_send_provider_responses_json(
       &runtime->config,
       runtime->provider,
-      (runtime->provider_definition->credential_kind ==
-       STRAPPY_PROVIDER_CREDENTIAL_OAUTH_DEVICE) ?
+      (runtime->provider_definition->credential_kind == STRAPPY_PROVIDER_CREDENTIAL_OAUTH_DEVICE ||
+       runtime->provider_definition->credential_kind == STRAPPY_PROVIDER_CREDENTIAL_OAUTH_BROWSER) ?
         runtime->chatgpt_access_token : runtime->config.api_token,
       runtime->chatgpt_account_id,
       (runtime->provider_definition->request_profile ==
@@ -3273,8 +3332,8 @@ static int strappy_responses_send_round(
     refreshed_after_unauthorized = 0;
     credential_refresh_error = NULL;
     if (client_ok && (http.http_status == 401L) &&
-        (runtime->provider_definition->credential_kind ==
-         STRAPPY_PROVIDER_CREDENTIAL_OAUTH_DEVICE) &&
+        (runtime->provider_definition->credential_kind == STRAPPY_PROVIDER_CREDENTIAL_OAUTH_DEVICE ||
+         runtime->provider_definition->credential_kind == STRAPPY_PROVIDER_CREDENTIAL_OAUTH_BROWSER) &&
         !http.response_event_received &&
         !forced_refresh_attempted &&
         ((attempt_index + 1L) < STRAPPY_RESPONSES_MAX_ATTEMPTS) &&

@@ -64,6 +64,9 @@ typedef enum StrappyWebViewPalette {
           (NSString *)userCode
                                                         context:
           (id)context;
+@optional
+/* Transient browser callback URL, never a stored bearer/refresh credential. */
+- (NSString *)strappyChatGPTAuthorizationCallbackURLWithContext:(id)context;
 @end
 
 enum {
@@ -173,6 +176,8 @@ enum {
 + (BOOL)initializeSessionStoreWithError:(NSError **)error;
 + (BOOL)prepareProviderCredentialsWithError:(NSError **)error;
 + (BOOL)isChatGPTProviderEnabled;
++ (BOOL)refreshModelsForProviderAccountIdentifier:(NSString *)identifier
+                                           error:(NSError **)error;
 + (BOOL)deleteChatGPTCredentialsForProviderAccountIdentifier:(NSString *)identifier error:(NSError **)error;
 + (long long)currentTimestampMilliseconds;
 + (NSString *)performChatGPTDeviceAuthorizationForProviderAccountIdentifier:
@@ -250,6 +255,9 @@ enum {
   sortDescriptors:(NSArray *)descriptors error:(NSError **)error;
 + (NSArray *)configuredProviderModelCatalogWithError:(NSError **)error;
 + (NSArray *)allowedModelCatalogWithError:(NSError **)error;
+/* Snapshot official account catalogs in server order; caller caches the map.
+ * Missing/unavailable catalogs map to an empty array, never another account. */
++ (NSDictionary *)officialModelCatalogsForAccounts:(NSArray *)accounts;
 + (NSArray *)bundledModelCatalogForProviderIdentifier:
                (NSString *)providerIdentifier
                                                  error:

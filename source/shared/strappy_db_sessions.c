@@ -1745,7 +1745,9 @@ static int strappy_db_copy_model_account(sqlite3 *db,
     db,
     "SELECT a.id FROM models m JOIN provider_accounts a "
     "ON a.provider_id=m.provider_id WHERE m.id=? AND m.catalog_active=1 "
-    "AND a.lifecycle_state='active' ORDER BY CASE WHEN a.id=(SELECT "
+    "AND a.lifecycle_state='active' "
+    "AND (a.provider_id!='openai_chatgpt_official' OR EXISTS(SELECT 1 FROM official_account_models am WHERE am.account_id=a.id AND am.model_id=m.id)) "
+    "ORDER BY CASE WHEN a.id=(SELECT "
     "default_provider_account_id FROM app_preferences WHERE id=1) THEN 0 "
     "ELSE 1 END,a.last_used_at_ms DESC,a.created_at_ms,a.id LIMIT 1;",
     -1, &stmt, NULL);
@@ -1782,7 +1784,8 @@ static int strappy_db_model_matches_account(sqlite3 *db,
     db,
     "SELECT 1 FROM models m JOIN provider_accounts a "
     "ON a.provider_id=m.provider_id WHERE m.id=? AND a.id=? "
-    "AND m.catalog_active=1 AND a.lifecycle_state='active';",
+    "AND m.catalog_active=1 AND a.lifecycle_state='active' "
+    "AND (a.provider_id!='openai_chatgpt_official' OR EXISTS(SELECT 1 FROM official_account_models am WHERE am.account_id=a.id AND am.model_id=m.id));",
     -1, &stmt, NULL);
   if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 1, model_id, -1, SQLITE_TRANSIENT);
   if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 2, account_id, -1, SQLITE_TRANSIENT);
@@ -1815,6 +1818,7 @@ static int strappy_db_copy_account_default_model(sqlite3 *db,
     "ON p.provider_id=a.provider_id AND p.wire_model_id=m.wire_model_id "
     "WHERE a.id=? "
     "AND a.lifecycle_state='active' AND m.catalog_active=1 "
+    "AND (a.provider_id!='openai_chatgpt_official' OR EXISTS(SELECT 1 FROM official_account_models am WHERE am.account_id=a.id AND am.model_id=m.id)) "
     "AND (p.allowed=1 OR m.id=(SELECT default_model_id FROM app_preferences "
     "WHERE id=1)) ORDER BY CASE WHEN m.id=(SELECT default_model_id "
     "FROM app_preferences WHERE id=1) THEN 0 ELSE 1 END, m.name, m.id LIMIT 1;",
